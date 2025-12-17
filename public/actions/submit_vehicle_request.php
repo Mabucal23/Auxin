@@ -1,70 +1,98 @@
 <?php
 session_start();
-// --- CORRECTED PATHS ---
-// Use __DIR__ to get the current file's directory, then go up two levels
 require_once(__DIR__ . '/../../config/db.php'); 
-// Also include auth.php if you need functions from it (like checkAuth)
 require_once(__DIR__ . '/../../functions/auth.php'); 
 
-// Check if user is logged in
-// You might want to use checkAuth() here if it handles redirection
 if (!isset($_SESSION['user_id'])) {
-    die("Error: You must be logged in to make a request."); 
+    die("Error: You must be logged in."); 
 }
 
-// Check if it's a POST request
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
     
-    // 1. Get data from the form
-    $destination = $_POST['destination'];
-    $purpose = $_POST['purpose'];
-    $date_needed = $_POST['date_needed'];
-    
-    // 2. Get the user_id from the SESSION (This is secure)
+    // 1. Get data
     $user_id = $_SESSION['user_id'];
+    $date_needed = $_POST['date_needed'];
+    $date_return = $_POST['date_return'];
+    $destination = $_POST['destination'];
+    $passengers_count = $_POST['passengers_count'];
+    $passenger_names = $_POST['passenger_names'];
+    $preferred_driver_name = $_POST['preferred_driver'];
+    $purpose = $_POST['purpose'];
 
-    // 3. Basic validation
-    if (empty($destination) || empty($purpose) || empty($date_needed) || empty($user_id)) {
-        die("Error: All fields are required.");
+    // Combine purpose with preferred driver note if selected
+    if(!empty($preferred_driver_name)) {
+        $purpose_full = $purpose . " [Preferred: " . $preferred_driver_name . "]";
+    } else {
+        $purpose_full = $purpose;
     }
 
-    // 4. Prepare the SQL statement
-    // We only insert these 4 fields. status defaults to 'Pending'.
-    $sql = "INSERT INTO vehicle_reservations (user_id, destination, purpose, date_needed) 
-            VALUES (?, ?, ?, ?)";
-    
-    // Ensure $mysqli is available from db.php
-    if (!isset($mysqli) || !$mysqli) {
-        die("Database connection error."); 
+    // 2. Validate Dates
+    if (strtotime($date_return) <= strtotime($date_needed)) {
+        $error = "Return date must be after departure date.";
+        header("Location: ../request_vehicle.php?error=" . urlencode($error));
+        exit;
     }
-            
-    $stmt = $mysqli->prepare($sql);
-    
-    if ($stmt) {
-        // 5. Bind parameters
-        $stmt->bind_param("isss", $user_id, $destination, $purpose, $date_needed);
+
+    // 3. CHECK AVAILABILITY (The New Feature)
+    if (!empty($preferred_driver_name)) {
+        // First, get the Driver's ID from their Username
+        $driver_stmt = $mysqli->prepare("SELECT id FROM users WHERE username = ? AND role = 'Driver'");
+        $driver_stmt->bind_param("s", $preferred_driver_name);
+        $driver_stmt->execute();
+        $res = $driver_stmt->get_result();
         
-        // 6. Execute and check for success
+        if ($res->num_rows > 0) {
+            $driver_row = $res->fetch_assoc();
+            $driver_id = $driver_row['id'];
+            $driver_stmt->close();
+
+            // Check for overlapping "Approved" trips for this driver
+            // Logic: (RequestStart < ExistingEnd) AND (RequestEnd > ExistingStart)
+            $check_sql = "SELECT id FROM vehicle_reservations 
+                          WHERE assigned_driver_id = ? 
+                          AND status = 'Approved' 
+                          AND (date_needed < ? AND date_return > ?)";
+            
+            $check_stmt = $mysqli->prepare($check_sql);
+            $check_stmt->bind_param("iss", $driver_id, $date_return, $date_needed);
+            $check_stmt->execute();
+            $check_stmt->store_result();
+
+            if ($check_stmt->num_rows > 0) {
+                // DRIVER IS BUSY!
+                $error = "Driver '$preferred_driver_name' is already assigned to another trip during this time. Please choose another driver or select 'Any Available'.";
+                header("Location: ../request_vehicle.php?error=" . urlencode($error) . "&driver=" . urlencode($preferred_driver_name));
+                exit; // STOP HERE
+            }
+            $check_stmt->close();
+        } else {
+             // Driver name not found (unlikely if using dropdown, but good for security)
+             $driver_stmt->close();
+        }
+    }
+
+    // 4. Insert Request (If we passed the check)
+    $sql = "INSERT INTO vehicle_reservations 
+            (user_id, destination, purpose, date_needed, date_return, passengers_count, passenger_names) 
+            VALUES (?, ?, ?, ?, ?, ?, ?)";
+    
+    if ($stmt = $mysqli->prepare($sql)) {
+        $stmt->bind_param("issssis", $user_id, $destination, $purpose_full, $date_needed, $date_return, $passengers_count, $passenger_names);
+        
         if ($stmt->execute()) {
-            // Success! Redirect to the status page so they can see their request.
             header("Location: ../vehicle_status.php");
             exit;
         } else {
-            // Provide more specific error if possible
-            error_log("Vehicle request insert failed: " . $stmt->error); // Log error
-            die("Error submitting request. Please try again later."); // User-friendly message
+            die("Error submitting request: " . $stmt->error);
         }
         $stmt->close();
     } else {
-        // Provide more specific error if possible
-        error_log("Prepare statement failed: " . $mysqli->error); // Log error
-        die("Error preparing request. Please try again later."); // User-friendly message
+        die("System error: " . $mysqli->error);
     }
     
     $mysqli->close();
 
 } else {
-    // Not a POST request
     header("Location: ../request_vehicle.php");
     exit;
 }

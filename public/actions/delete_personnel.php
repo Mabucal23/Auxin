@@ -1,35 +1,40 @@
 <?php
-include_once("../../config/db.php");
+session_start();
+// Adjust these paths if your folder structure is different
+require_once(__DIR__ . '/../../config/db.php');
+require_once(__DIR__ . '/../../functions/auth.php');
+checkAuth(); // Ensure only logged-in users access this
 
-if (isset($_GET['id'])) {
+// 1. Check if an ID was passed in the URL (e.g., delete_personnel.php?id=5)
+if (isset($_GET['id']) && is_numeric($_GET['id'])) {
     
-    $personnel_id = (int)$_GET['id'];
-
-    // Use UPDATE to "soft delete" the record
-    $sql = "UPDATE personnel SET is_active = 0 WHERE id = ?";
+    $id = $_GET['id'];
     
-    $stmt = $mysqli->prepare($sql);
+    // 2. Prepare the DELETE statement
+    $stmt = $mysqli->prepare("DELETE FROM personnel WHERE id = ?");
     
     if ($stmt) {
-        $stmt->bind_param("i", $personnel_id);
+        // 3. Bind the ID to the query
+        $stmt->bind_param("i", $id);
         
+        // 4. Execute
         if ($stmt->execute()) {
-            // Success: Redirect back
-            header("Location: ../admin_dashboard.php#personnel");
-            exit;
+            // Success: Go back to dashboard
+            header("Location: ../admin_dashboard.php?success=Deleted#personnel");
         } else {
-            die("Error executing statement: " . $stmt->error);
+            // Database Error (Often caused by Foreign Keys - see note below)
+            error_log("Delete Error: " . $stmt->error);
+            header("Location: ../admin_dashboard.php?error=DeleteFailed#personnel");
         }
         $stmt->close();
     } else {
-        die("Error preparing statement: " . $mysqli->error);
+        header("Location: ../admin_dashboard.php?error=SystemError#personnel");
     }
-    
-    $mysqli->close();
 
 } else {
     // No ID provided
     header("Location: ../admin_dashboard.php#personnel");
-    exit;
 }
+
+$mysqli->close();
 ?>

@@ -60,13 +60,12 @@ if (isset($_SESSION['user_role'])) {
     }
 
     /* --- MODIFIED: Navigation styles for mobile --- */
-    nav {
-        display: flex; /* Default for desktop */
-    }
+
     nav a {
         color: var(--text-light);
         text-decoration: none;
-        margin: 0 1.2rem;
+        margin: 3rem;
+        margin-left: 40px;
         font-weight: 500;
         transition: color 0.3s;
     }
@@ -222,9 +221,7 @@ if (isset($_SESSION['user_role'])) {
         header {
             padding: 1rem 2rem; /* --- MODIFIED --- */
         }
-        nav a {
-            margin: 0 0.8rem; /* --- MODIFIED --- */
-        }
+
         .hero h2 {
             font-size: 2.5rem; /* --- MODIFIED --- */
         }
@@ -271,7 +268,7 @@ if (isset($_SESSION['user_role'])) {
             position: absolute;
             top: var(--header-height); /* Position below header */
             left: 0;
-            width: 100%;
+            width: 50%;
             background: rgba(0, 0, 0, 0.8); /* Dark background for dropdown */
             backdrop-filter: blur(5px);
             padding: 1rem 0;
@@ -369,5 +366,6 @@ if (isset($_SESSION['user_role'])) {
     <footer>
         <p>© <?php echo date('Y'); ?> AUXIN. All Rights Reserved.</p>
     </footer>
+    <?php include 'auxinbot_widget.php'; ?>
 </body>
 </html>

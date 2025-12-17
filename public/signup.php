@@ -1,185 +1,222 @@
 <?php
-// --- REQUIRED FOR EMAIL ---
-// This assumes you have installed PHPMailer using Composer
-use PHPMailer\PHPMailer\PHPMailer;
-use PHPMailer\PHPMailer\Exception;
+session_start();
+require_once('../functions/auth.php'); // Include the auth logic
 
-// Adjust the path '..' if your vendor folder is in a different spot
-require_once(__DIR__ . '/../vendor/autoload.php'); 
-// --- END OF EMAIL ---
+$error = '';
+$success = '';
 
-// Correct path to DB connection
-require_once(__DIR__ . '/../config/db.php');
+// Handle Form Submission
+if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+    $username = trim($_POST['username']);
+    $email    = trim($_POST['email']);
+    $password = $_POST['password'];
+    $role     = $_POST['role']; // 'User' or 'Admin'
 
-/**
- * NEW: Register new user, create verification token, and send email.
- * This function is called by your new signup.php
- */
-function registerUserWithVerification($username, $email, $password, $role) {
-    global $mysqli;
-
-    if (!$mysqli) {
-        die("Database connection not initialized");
-    }
-
-    // 1. Check if username or email already exists
-    $stmt = $mysqli->prepare("SELECT id FROM users WHERE username = ? OR email = ?");
-    $stmt->bind_param("ss", $username, $email);
-    $stmt->execute();
-    if ($stmt->get_result()->num_rows > 0) {
-        $stmt->close();
-        return "Username or email already exists."; // Return error message
-    }
-    $stmt->close();
-
-    // 2. Hash the password
-    $password_hash = password_hash($password, PASSWORD_BCRYPT);
-
-    // 3. Generate a verification token
-    $verification_token = bin2hex(random_bytes(32)); // 64-char token
-
-    // 4. Save the user to the database (as unverified)
-    // This assumes your 'users' table has 'verification_token' and 'is_verified' columns
-    $stmt = $mysqli->prepare("INSERT INTO users (username, email, password, role, verification_token, is_verified) 
-                                      VALUES (?, ?, ?, ?, ?, 0)");
-    $stmt->bind_param("sssss", $username, $email, $password_hash, $role, $verification_token);
-    
-    if (!$stmt->execute()) {
-        $stmt->close();
-        return "Registration failed. Please try again."; // Return error message
-    }
-    $stmt->close();
-
-    // 5. Send the verification email using PHPMailer
-    $mail = new PHPMailer(true);
-    
-    // --- EDIT #1: THIS IS A FUTURE ERROR! ---
-    // Change 'your-website.com' to your actual domain.
-    // If testing on Laragon, this should be:
-    // "http://auxin_dashboard.test/public/verify_email.php?token=" . $verification_token;
-    $verification_link = "http://your-website.com/public/verify_email.php?token=" . $verification_token;
-
-    try {
-        // --- CONFIGURE YOUR EMAIL SERVER ---
-        // https://myaccount.google.com/apppasswords
-        
-        $mail->isSMTP();
-        $mail->Host       = 'smtp.gmail.com';
-        $mail->SMTPAuth   = true;
-        
-        // --- EDIT #2: THIS IS YOUR CURRENT ERROR! ---
-        // You MUST replace these with your real Gmail and 16-digit App Password
-        $mail->Username   = 'te.st.emmail02@gmail.com';     // <-- FIX ME: Your Gmail address
-        $mail->Password   = 'testemail02';                  // <-- FIX ME: Your 16-digit App Password
-
-        $mail->SMTPSecure = PHPMailer::ENCRYPTION_SMTPS;
-        $mail->Port       = 465;
-
-        // Recipients
-        $mail->setFrom('no-reply@your-website.com', 'AUXIN Admin'); // From address
-        $mail->addAddress($email, $username);     // To address
-
-        // Content
-        $mail->isHTML(true);
-        $mail->Subject = 'Verify Your AUXIN Account';
-        $mail->Body    = "<h2>Welcome to AUXIN!</h2>
-                          <p>Please click the link below to verify your account:</p>
-                          <p><a href='{$verification_link}' style='padding: 10px 15px; background-color: #3b82f6; color: white; text-decoration: none; border-radius: 5px;'>Verify My Account</a></p>
-                          <p>If you did not sign up, please ignore this email.</p>";
-        $mail->AltBody = "Copy and paste this link to verify your account: " . $verification_link;
-
-        $mail->send();
-        return true; // Success!
-
-    } catch (Exception $e) {
-        // Email failed to send.
-        return "Registration successful, but verification email could not be sent. Please contact support. Mailer Error: {$mail->ErrorInfo}";
-    }
-}
-
-
-/**
- * MODIFIED: Login user and redirect, but only if verified.
- */
-function loginUser($username, $password) {
-    global $mysqli;
-
-    if (!$mysqli) {
-        die("Database connection not initialized in loginUser()");
-    }
-
-    // --- MODIFIED: Select new 'is_verified' column ---
-    $stmt = $mysqli->prepare("SELECT id, username, password, role, is_verified FROM users WHERE username = ?");
-    $stmt->bind_param("s", $username);
-    $stmt->execute();
-
-    $result = $stmt->get_result();
-    $user = $result->fetch_assoc();
-    $stmt->close();
-
-    // Verify credentials
-    if ($user && password_verify($password, $user['password'])) {
-        
-        // --- NEW: Check if the user is verified ---
-        if ($user['is_verified'] != 1) {
-            // User is not verified. Return false.
-            if (session_status() === PHP_SESSION_NONE) { session_start(); }
-            $_SESSION['login_error'] = "⚠️ Please verify your email before logging in.";
-            return false;
-        }
-        // --- END OF NEW CHECK ---
-
-        // Start the session *after* verifying the user
-        if (session_status() === PHP_SESSION_NONE) {
-            session_start();
-        }
-
-        $_SESSION['user_id']   = $user['id'];
-        $_SESSION['username']  = $user['username'];
-        $_SESSION['role']      = $user['role'];
-        
-        // Redirect based on role
-        if ($user['role'] === 'Admin') {
-            header("Location: admin_dashboard.php");
-        } else {
-            header("Location: dashboard.php");
-        }
-        exit();
+    // Basic validation
+    if (empty($username) || empty($email) || empty($password)) {
+        $error = "All fields are required.";
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error = "Invalid email format.";
     } else {
-        // Return false so the login page can show an error
-        if (session_status() === PHP_SESSION_NONE) { session_start(); }
-        $_SESSION['login_error'] = "Invalid username or password.";
-        return false;
-    }
-}
+        // --- MODIFIED: Call the NEW function name 'registerUser' ---
+        // This function now returns TRUE on success, or a string on error.
+        $result = registerUser($username, $email, $password, $role);
 
-/**
- * Protect pages — redirect if not logged in
- */
-function checkAuth() {
-    // This assumes the page calling this function
-    // has already started the session.
-    if (session_status() === PHP_SESSION_NONE) {
-        session_start();
+        if ($result === true) {
+            $success = "Account created successfully! You can now login.";
+        } else {
+            // If it returns a string, it's an error message
+            $error = $result;
+        }
     }
-    if (!isset($_SESSION['user_id'])) {
-        header("Location: login.php");
-        exit();
-    }
-}
-
-/**
- * Logout user
- */
-function logoutUser() {
-    if (session_status() === PHP_SESSION_NONE) {
-        session_start();
-    }
-    session_unset();
-    session_destroy();
-
-    // Redirect to login page
-    header("Location: login.php");
-    exit();
 }
 ?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sign Up | AUXIN</title>
+    <link rel="stylesheet" href="css/style.css">
+    <style>
+        /* --- STYLES MATCHING LOGIN.PHP --- */
+        body.auth-body {
+            font-family: 'Poppins', sans-serif;
+            background: linear-gradient(135deg, #1a1f3c, #0d7377, #14ffec);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px 0;
+            animation: gradientBG 10s ease infinite alternate;
+            background-size: 200% 200%;
+        }
+
+        @keyframes gradientBG {
+            0% { background-position: left top; }
+            100% { background-position: right bottom; }
+        }
+
+        .auth-box {
+            background: rgba(255, 255, 255, 0.12);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            backdrop-filter: blur(10px);
+            padding: 2.5rem;
+            border-radius: 20px;
+            text-align: center;
+            width: 90%;
+            max-width: 400px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+            color: #fff;
+        }
+
+        .auth-box h2 {
+            margin-bottom: 1.5rem;
+            font-size: 1.8rem;
+            color: #14ffec;
+            letter-spacing: 1px;
+            text-shadow: 0 0 10px rgba(20, 255, 236, 0.3);
+        }
+
+        .auth-box input, .auth-box select {
+            width: 100%;
+            padding: 12px 15px;
+            margin: 0.6rem 0;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.1);
+            color: #fff;
+            font-size: 0.95rem;
+            outline: none;
+            transition: border-color 0.3s, box-shadow 0.3s;
+            box-sizing: border-box;
+        }
+
+        .auth-box select option {
+            background-color: #1a1f3c;
+            color: #fff;
+        }
+
+        .auth-box input:focus, .auth-box select:focus {
+            border-color: #14ffec;
+            box-shadow: 0 0 8px rgba(20, 255, 236, 0.3);
+        }
+
+        .auth-box button {
+            width: 100%;
+            padding: 12px;
+            background: #14ffec;
+            margin-top: 1rem;
+            border: none;
+            border-radius: 30px;
+            color: #0a1f2f; 
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            font-size: 1rem;
+        }
+
+        .auth-box button:hover {
+            background: #0d7377;
+            color: #fff;
+            transform: translateY(-3px);
+            box-shadow: 0 0 10px #14ffec;
+        }
+
+        .auth-box p {
+            margin-top: 1.5rem;
+            font-size: 0.9rem;
+        }
+        .auth-box a {
+            color: #14ffec;
+            text-decoration: none;
+            font-weight: 500;
+        }
+        .auth-box a:hover {
+            text-decoration: underline;
+        }
+
+        .error {
+            background-color: rgba(220, 53, 69, 0.3);
+            border: 1px solid rgba(220, 53, 69, 0.5);
+            color: #ff9999;
+            padding: 12px;
+            border-radius: 8px;
+            font-size: 0.9rem;
+            margin-bottom: 1.5rem;
+        }
+        .success {
+            background-color: rgba(40, 167, 69, 0.3);
+            border: 1px solid rgba(40, 167, 69, 0.5);
+            color: #99ffaa;
+            padding: 12px;
+            border-radius: 8px;
+            font-size: 0.9rem;
+            margin-bottom: 1.5rem;
+        }
+
+        /* Back Button */
+        .back-home {
+            margin-top: 20px;
+            border-top: 1px solid rgba(255,255,255,0.1);
+            padding-top: 15px;
+            font-size: 0.85rem;
+            text-align: center;
+        }
+        .back-home a {
+            color: #b2dfdb; 
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .back-home a:hover {
+            color: #14ffec;
+        }
+    </style>
+</head>
+<body class="auth-body">
+
+    <div class="auth-box">
+        <h2>Create Account</h2>
+
+        <?php if ($error): ?>
+            <div class="error"><?= htmlspecialchars($error) ?></div>
+        <?php endif; ?>
+
+        <?php if ($success): ?>
+            <div class="success"><?= $success ?></div>
+            <p><a href="login.php" style="background: #14ffec; color: #000; padding: 10px 20px; border-radius: 20px; text-decoration: none; font-weight: bold;">Proceed to Login</a></p>
+        <?php else: ?>
+
+        <form method="POST" action="signup.php">
+            
+            <select name="role" required>
+                <option value="" disabled selected>Select Account Type</option>
+                <option value="User">User (Staff/Student)</option>
+                <option value="Admin">Admin</option>
+            </select>
+
+            <input type="text" name="username" placeholder="Username" required value="<?= htmlspecialchars($_POST['username'] ?? '') ?>">
+            
+            <input type="email" name="email" placeholder="Email Address" required value="<?= htmlspecialchars($_POST['email'] ?? '') ?>">
+            
+            <input type="password" name="password" placeholder="Password" required>
+            
+            <button type="submit">Sign Up</button>
+            
+            <p>Already have an account? <a href="login.php">Login</a></p>
+        </form>
+
+        <?php endif; ?>
+
+        <div class="back-home">
+            <a href="../index.html">
+                <span>←</span> Back to Home
+            </a>
+        </div>
+    </div>
+    
+    <?php include 'auxinbot_widget.php'; ?>
+</body>
+</html>

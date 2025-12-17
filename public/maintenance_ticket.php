@@ -293,6 +293,6 @@ $_SESSION['profile_image_path'] = $user['profile_image_path'] ?? 'uploads/defaul
     <footer>
         © <span><?php echo date('Y'); ?></span> AUXIN Equipment Management System | All Rights Reserved
     </footer>
-
+<?php include 'auxinbot_widget.php'; ?>
 </body>
 </html>

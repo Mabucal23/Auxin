@@ -7,17 +7,23 @@ checkAuth(); // Ensures the user is logged in
 // Get the logged-in user's ID from the session
 $user_id = $_SESSION['user_id'];
 
-// Prepare and execute a query to get all tickets for THIS user
-// UPDATED: Select the new 'user_confirmed' column
-$query = $mysqli->prepare("SELECT id, subject, description, status, created_at, user_confirmed
-                          FROM tickets 
-                          WHERE user_id = ? 
-                          ORDER BY id DESC");
+// --- 1. GET TICKETS ---
+// UPDATED: 
+// 1. Changed table from 'tickets' to 'maintenance_tickets'
+// 2. JOINED with 'equipment' table to get the Equipment Name
+// 3. Selected 'created_at' and 'user_confirmed'
+$sql = "SELECT m.id, m.description, m.status, m.created_at, m.user_confirmed, e.name AS equipment_name
+        FROM maintenance_tickets m
+        LEFT JOIN equipment e ON m.equipment_id = e.id
+        WHERE m.user_id = ? 
+        ORDER BY m.id DESC";
+
+$query = $mysqli->prepare($sql);
 $query->bind_param("i", $user_id);
 $query->execute();
 $result = $query->get_result();
 
-// --- Get user info for header ---
+// --- 2. GET USER INFO (For Header) ---
 $stmt = $mysqli->prepare("SELECT username, profile_image_path FROM users WHERE id = ?");
 $stmt->bind_param("i", $user_id);
 $stmt->execute();
@@ -27,7 +33,7 @@ $stmt->close();
 // Set session variable for a default
 $_SESSION['profile_image_path'] = $user['profile_image_path'] ?? 'uploads/default_avatar.png';
 
-// Check for feedback messages from Part 2
+// Check for feedback messages
 $success_msg = $_SESSION['feedback_success'] ?? null;
 $error_msg = $_SESSION['feedback_error'] ?? null;
 unset($_SESSION['feedback_success'], $_SESSION['feedback_error']);
@@ -43,15 +49,8 @@ unset($_SESSION['feedback_success'], $_SESSION['feedback_error']);
     /* ========== FIXED DESIGN (Matches your other pages) ========== */
     
     /* ---------- RESET & BODY ---------- */
-    * {
-        margin: 0;
-        padding: 0;
-        box-sizing: border-box;
-        font-family: 'Poppins', sans-serif;
-    }
-    html {
-        scroll-behavior: smooth;
-    }
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Poppins', sans-serif; }
+    html { scroll-behavior: smooth; }
     body {
         background: linear-gradient(135deg, #1a1f3c, #0d7377, #14ffec);
         color: #fff;
@@ -88,20 +87,9 @@ unset($_SESSION['feedback_success'], $_SESSION['feedback_error']);
         font-weight: 600;
         font-size: 1.4rem;
     }
-    .user-info {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-    .header-profile-pic {
-        width: 35px; height: 35px; border-radius: 50%;
-        object-fit: cover; vertical-align: middle;
-    }
-    .user-info-greeting {
-        display: inline-block; vertical-align: middle;
-        font-weight: 500; color: #e0f7fa;
-        margin-right: 15px;
-    }
+    .user-info { display: flex; align-items: center; gap: 8px; }
+    .header-profile-pic { width: 35px; height: 35px; border-radius: 50%; object-fit: cover; vertical-align: middle; }
+    .user-info-greeting { display: inline-block; vertical-align: middle; font-weight: 500; color: #e0f7fa; margin-right: 15px; }
     .user-info a.nav-link {
         text-decoration: none; color: #14ffec; background: rgba(255, 255, 255, 0.1);
         padding: 8px 15px; border-radius: 30px; margin-left: 5px;
@@ -109,9 +97,7 @@ unset($_SESSION['feedback_success'], $_SESSION['feedback_error']);
         font-size: 0.9rem; white-space: nowrap;
     }
     .user-info a.nav-link:hover { background: rgba(255, 255, 255, 0.2); transform: scale(1.05); }
-    .user-info a.nav-link.logout {
-        background: #14ffec; color: #0a1f2f; font-weight: 600; border: none;
-    }
+    .user-info a.nav-link.logout { background: #14ffec; color: #0a1f2f; font-weight: 600; border: none; }
     .user-info a.nav-link.logout:hover { background: #0d7377; color: #fff; }
 
     /* ---------- MAIN & TABLE STYLING (Consistent) ---------- */
@@ -141,63 +127,27 @@ unset($_SESSION['feedback_success'], $_SESSION['feedback_error']);
         font-size: 1.6rem;
         text-shadow: 0 0 10px rgba(20, 255, 236, 0.3);
     }
-    table {
-        width: 100%;
-        border-collapse: collapse;
-        margin-top: 10px;
-    }
-    th, td {
-        padding: 12px 15px;
-        text-align: left;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.2);
-    }
-    th {
-        color: #14ffec;
-        background: rgba(20, 255, 236, 0.1);
-        font-weight: 600;
-    }
-    tr:hover td {
-        background: rgba(255, 255, 255, 0.08);
-    }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { padding: 12px 15px; text-align: left; border-bottom: 1px solid rgba(255, 255, 255, 0.2); }
+    th { color: #14ffec; background: rgba(20, 255, 236, 0.1); font-weight: 600; }
+    tr:hover td { background: rgba(255, 255, 255, 0.08); }
     a.back {
         display: block; text-align: center;
         margin-top: 25px; color: #14ffec;
         text-decoration: none; font-weight: 500;
         font-size: 0.9rem;
     }
-    a.back:hover {
-        text-decoration: underline;
-    }
+    a.back:hover { text-decoration: underline; }
 
     /* --- Status Badge Styles (Consistent) --- */
-    .status {
-        padding: 5px 12px;
-        border-radius: 30px;
-        font-weight: 500;
-        font-size: 0.85rem;
-        white-space: nowrap;
-    }
-    .status.Pending {
-        background: rgba(255, 193, 7, 0.3); 
-        color: #ffc107;
-    }
-    .status.Ongoing {
-        background: rgba(0, 123, 255, 0.3); 
-        color: #007bff;
-    }
-    .status.Finished {
-        background: rgba(40, 167, 69, 0.3); 
-        color: #28a745;
-    }
+    .status { padding: 5px 12px; border-radius: 30px; font-weight: 500; font-size: 0.85rem; white-space: nowrap; }
+    .status.Pending { background: rgba(255, 193, 7, 0.3); color: #ffc107; }
+    .status.Ongoing { background: rgba(0, 123, 255, 0.3); color: #007bff; }
+    .status.Finished, .status.Resolved { background: rgba(40, 167, 69, 0.3); color: #28a745; } /* Added Resolved */
+    
     /* NEW: Confirmed/Rejected Statuses */
-    .status.Confirmed {
-        background: rgba(20, 255, 236, 0.3); 
-        color: #14ffec;
-    }
-    .status.Rejected {
-        background: rgba(220, 53, 69, 0.3); 
-        color: #dc3545;
-    }
+    .status.Confirmed { background: rgba(20, 255, 236, 0.3); color: #14ffec; }
+    .status.Rejected { background: rgba(220, 53, 69, 0.3); color: #dc3545; }
     
     .description-cell {
         max-width: 250px;
@@ -224,35 +174,15 @@ unset($_SESSION['feedback_success'], $_SESSION['feedback_error']);
         display: inline-block;
         white-space: nowrap;
     }
-    .btn-confirm {
-        background: #28a745;
-    }
-    .btn-confirm:hover {
-        background: #218838;
-    }
-    .btn-reject {
-        background: #dc3545;
-    }
-    .btn-reject:hover {
-        background: #c82333;
-    }
+    .btn-confirm { background: #28a745; }
+    .btn-confirm:hover { background: #218838; }
+    .btn-reject { background: #dc3545; }
+    .btn-reject:hover { background: #c82333; }
     
     /* --- Alert Messages --- */
-    .alert {
-        padding: 15px; margin-bottom: 20px; border-radius: 8px;
-        border: 1px solid transparent; font-weight: 500;
-        font-size: 0.9rem; text-align: center;
-    }
-    .alert-success {
-        background-color: rgba(40, 167, 69, 0.3);
-        border-color: rgba(40, 167, 69, 0.5);
-        color: #28a745;
-    }
-    .alert-error {
-        background-color: rgba(220, 53, 69, 0.3);
-        border-color: rgba(220, 53, 69, 0.5);
-        color: #dc3545;
-    }
+    .alert { padding: 15px; margin-bottom: 20px; border-radius: 8px; border: 1px solid transparent; font-weight: 500; font-size: 0.9rem; text-align: center; }
+    .alert-success { background-color: rgba(40, 167, 69, 0.3); border-color: rgba(40, 167, 69, 0.5); color: #28a745; }
+    .alert-error { background-color: rgba(220, 53, 69, 0.3); border-color: rgba(220, 53, 69, 0.5); color: #dc3545; }
 
     /* ---------- FOOTER (Consistent) ---------- */
     footer {
@@ -291,8 +221,7 @@ unset($_SESSION['feedback_success'], $_SESSION['feedback_error']);
             <thead>
                 <tr>
                     <th>Ticket ID</th>
-                    <th>Subject</th>
-                    <th>Description</th>
+                    <th>Equipment</th> <th>Description</th>
                     <th>Date Submitted</th>
                     <th>Status</th>
                     <th>Feedback</th> </tr>
@@ -302,45 +231,44 @@ unset($_SESSION['feedback_success'], $_SESSION['feedback_error']);
                 if ($result->num_rows > 0) {
                     while($row = $result->fetch_assoc()) {
                         $id = $row['id'];
-                        $subject = htmlspecialchars($row['subject']);
+                        // Use equipment name instead of generic subject
+                        $equipment_name = htmlspecialchars($row['equipment_name'] ?? 'Unknown Equipment');
                         $description = htmlspecialchars($row['description']);
                         $created_at = htmlspecialchars($row['created_at']);
                         $status = htmlspecialchars($row['status']);
-                        $user_confirmed = $row['user_confirmed']; // NEW VARIABLE
+                        $user_confirmed = $row['user_confirmed']; 
                         
                         echo "<tr>
-                                <td>{$id}</td>
-                                <td>{$subject}</td>
+                                <td>#{$id}</td>
+                                <td>{$equipment_name}</td>
                                 <td class='description-cell' title='{$description}'>{$description}</td>
                                 <td>{$created_at}</td>
                                 <td><span class='status {$status}'>{$status}</span></td>";
                         
-                        // --- NEW LOGIC FOR FEEDBACK COLUMN ---
+                        // --- LOGIC FOR FEEDBACK COLUMN ---
                         echo "<td>";
-                        if ($status == 'Finished' && $user_confirmed == 0) {
-                            // Job is 'Finished' but user hasn't responded yet. Show buttons.
+                        // If status is Resolved/Finished AND user hasn't replied (0)
+                        if (($status == 'Finished' || $status == 'Resolved') && $user_confirmed == 0) {
                             echo "<a href='actions/submit_feedback.php?id={$id}&action=yes' class='feedback-btn btn-confirm' onclick='return confirm(\"Confirm this job is complete?\")'>✔ Yes, Fixed</a>";
                             echo "<a href='actions/submit_feedback.php?id={$id}&action=no' class='feedback-btn btn-reject' onclick='return confirm(\"Report this job as not fixed?\")'>✖ No, Still Broken</a>";
                         
                         } elseif ($user_confirmed == 1) {
-                            // User confirmed it's fixed
                             echo "<span class='status Confirmed'>Confirmed</span>";
                         
                         } elseif ($user_confirmed == 2) {
-                            // User rejected it
                             echo "<span class='status Rejected'>Rejected</span>";
                         
                         } else {
                             // Status is 'Pending' or 'Ongoing'
-                            echo "N/A";
+                            echo "<span style='opacity:0.5;'>-</span>";
                         }
                         echo "</td>";
-                        // --- END OF NEW LOGIC ---
+                        // --- END OF LOGIC ---
 
                         echo "</tr>";
                     }
                 } else {
-                    echo "<tr><td colspan='6' style='text-align:center;'>You have not submitted any maintenance tickets.</td></tr>";
+                    echo "<tr><td colspan='6' style='text-align:center; padding: 20px;'>You have not submitted any maintenance tickets.</td></tr>";
                 }
                 $query->close();
                 ?>
@@ -353,6 +281,6 @@ unset($_SESSION['feedback_success'], $_SESSION['feedback_error']);
 <footer>
     © <span><?php echo date('Y'); ?></span> AUXIN Equipment Management System | All Rights Reserved
 </footer>
-
+<?php include 'auxinbot_widget.php'; ?>
 </body>
 </html>

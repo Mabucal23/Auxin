@@ -1,60 +1,63 @@
 <?php
 session_start();
 require_once(__DIR__ . '/../functions/auth.php');
-checkAuth(); // Makes sure user is logged in
+checkAuth();
+require_once(__DIR__ . '/../functions/auto_update.php');
 
-// --- FIXED ---
-// If the user is an 'Admin', send them to the ADMIN dashboard,
-// not this user dashboard. Do this check *before* any DB queries.
+updateExpiredReservations($mysqli);
+
+// Redirect Admin
 if ($_SESSION['role'] === 'Admin') {
     header("Location: admin_dashboard.php");
     exit();
 }
 
-// --- MOVED UP: Must connect to DB and get user ID *first* ---
-require_once(__DIR__ . '/../config/db.php'); // This defines $mysqli
-$user_id = $_SESSION['user_id']; // This defines $user_id
+// Connect to DB
+require_once(__DIR__ . '/../config/db.php'); 
+$user_id = $_SESSION['user_id']; 
 
-// --- Get user info for header ---
-// We can now safely use $mysqli and $user_id
+// Get header info
 $stmt = $mysqli->prepare("SELECT username, profile_image_path FROM users WHERE id = ?");
 $stmt->bind_param("i", $user_id);
 $stmt->execute();
 $user = $stmt->get_result()->fetch_assoc();
-$stmt->close(); // This close() belongs to the query above
+$stmt->close(); 
 
-// Set session variable for a default
 $_SESSION['profile_image_path'] = $user['profile_image_path'] ?? 'uploads/default_avatar.png';
 
 
-// --- NOW we can fetch notification counts ---
+// --- ROBUST NOTIFICATION COUNT ---
 $total_notifications = 0;
 
-// 1. Count Facility Reservations
-$stmt_facility = $mysqli->prepare("SELECT COUNT(*) FROM reservations WHERE user_id = ? AND is_read = 0 AND (status = 'Approved' OR status = 'Rejected')");
+// 1. Facility: Count anything that is NOT 'Pending' and is UNREAD
+$stmt_facility = $mysqli->prepare("SELECT COUNT(*) FROM reservations WHERE user_id = ? AND is_read = 0 AND status != 'Pending'");
 $stmt_facility->bind_param("i", $user_id);
 $stmt_facility->execute();
 $facility_count = $stmt_facility->get_result()->fetch_row()[0];
 $stmt_facility->close();
 $total_notifications += $facility_count;
 
-// 2. Count Maintenance Tickets
-$stmt_maint = $mysqli->prepare("SELECT COUNT(*) FROM maintenance_tickets WHERE user_id = ? AND is_read = 0 AND (status = 'Resolved' OR status = 'Rejected')");
+// 2. Maintenance: Count anything that is NOT 'Pending' and is UNREAD
+$stmt_maint = $mysqli->prepare("SELECT COUNT(*) FROM maintenance_tickets WHERE user_id = ? AND is_read = 0 AND status != 'Pending'");
 $stmt_maint->bind_param("i", $user_id);
 $stmt_maint->execute();
 $maint_count = $stmt_maint->get_result()->fetch_row()[0];
 $stmt_maint->close();
 $total_notifications += $maint_count;
 
-// 3. Count Vehicle Reservations
-$stmt_vehicle = $mysqli->prepare("SELECT COUNT(*) FROM vehicle_reservations WHERE user_id = ? AND is_read = 0 AND (status = 'Approved' OR status = 'Rejected')");
+// 3. Vehicle: Count anything that is NOT 'Pending' and is UNREAD
+$stmt_vehicle = $mysqli->prepare("SELECT COUNT(*) FROM vehicle_reservations WHERE user_id = ? AND is_read = 0 AND status != 'Pending'");
 $stmt_vehicle->bind_param("i", $user_id);
 $stmt_vehicle->execute();
 $vehicle_count = $stmt_vehicle->get_result()->fetch_row()[0];
 $stmt_vehicle->close();
 $total_notifications += $vehicle_count;
 
-// Now $total_notifications is ready for the HTML
+// --- DEBUGGING TRICK (REMOVE LATER) ---
+// Uncomment the line below to FORCE the badge to appear with the number 99.
+// If you see the badge after uncommenting, it means your HTML is perfect, 
+// but your database simply has 0 unread items right now.
+// $total_notifications = 99; 
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -65,14 +68,8 @@ $total_notifications += $vehicle_count;
     <title>User Dashboard | AUXIN</title>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap" rel="stylesheet">
     <style>
-        /* Your CSS remains the same... */
         /* ---------- RESET ---------- */
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-            font-family: 'Poppins', sans-serif;
-        }
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Poppins', sans-serif; }
 
         /* ---------- BODY ---------- */
         body {
@@ -86,13 +83,8 @@ $total_notifications += $vehicle_count;
         }
 
         @keyframes gradientBG {
-            0% {
-                background-position: left top;
-            }
-
-            100% {
-                background-position: right bottom;
-            }
+            0% { background-position: left top; }
+            100% { background-position: right bottom; }
         }
 
         /* ---------- HEADER ---------- */
@@ -114,26 +106,7 @@ $total_notifications += $vehicle_count;
             font-size: 1.5rem;
         }
 
-        .user-info span {
-            font-weight: 500;
-            color: #e0f7fa;
-        }
-
-        .user-info a {
-            text-decoration: none;
-            color: #fff;
-            background: #14ffec;
-            padding: 8px 18px;
-            border-radius: 30px;
-            margin-left: 15px;
-            font-weight: 600;
-            transition: all 0.3s ease;
-        }
-
-        .user-info a:hover {
-            background: #0d7377;
-            transform: scale(1.05);
-        }
+        .user-info span { font-weight: 500; color: #e0f7fa; }
 
         /* ---------- MAIN ---------- */
         main {
@@ -155,7 +128,6 @@ $total_notifications += $vehicle_count;
         /* ---------- DASHBOARD CARDS ---------- */
         .dashboard-container {
             display: grid;
-            /* --- MODIFIED: Changed to 3 columns for a 2x3 grid --- */
             grid-template-columns: repeat(3, 1fr);
             gap: 35px;
             width: 100%;
@@ -188,23 +160,10 @@ $total_notifications += $vehicle_count;
             z-index: 0;
         }
 
-        .card:hover::before {
-            transform: scale(1);
-        }
+        .card:hover::before { transform: scale(1); }
 
-        .card h2 {
-            color: #14ffec;
-            margin-bottom: 12px;
-            position: relative;
-            z-index: 1;
-        }
-
-        .card p {
-            color: #dcdcdc;
-            margin-bottom: 25px;
-            position: relative;
-            z-index: 1;
-        }
+        .card h2 { color: #14ffec; margin-bottom: 12px; position: relative; z-index: 1; }
+        .card p { color: #dcdcdc; margin-bottom: 25px; position: relative; z-index: 1; }
 
         .card a {
             display: inline-block;
@@ -238,21 +197,14 @@ $total_notifications += $vehicle_count;
             border-top: 1px solid rgba(255, 255, 255, 0.15);
         }
 
-        footer span {
-            color: #14ffec;
-        }
+        footer span { color: #14ffec; }
 
-        /* --- ADDED: Responsive Grid --- */
+        /* --- RESPONSIVE --- */
         @media (max-width: 992px) {
-            .dashboard-container {
-                grid-template-columns: repeat(2, 1fr);
-            }
+            .dashboard-container { grid-template-columns: repeat(2, 1fr); }
         }
-
         @media (max-width: 768px) {
-            .dashboard-container {
-                grid-template-columns: 1fr;
-            }
+            .dashboard-container { grid-template-columns: 1fr; }
         }
 
         .header-profile-pic {
@@ -270,20 +222,15 @@ $total_notifications += $vehicle_count;
             font-weight: 500;
             color: #e0f7fa;
         }
-        /* ... (Your existing CSS) ... */
 
         .user-info {
-            /* --- MODIFIED --- */
-            /* Use flexbox for easy alignment */
             display: flex;
             align-items: center;
-            gap: 15px; /* Creates space between all items */
+            gap: 15px;
         }
 
-        .user-info a {
-            /* --- MODIFIED --- */
-            margin-left: 0; /* Let 'gap' handle spacing */
-            text-decoration: none; /* Already in your code, but good to keep */
+        .user-info a.nav-link {
+            text-decoration: none;
             color: #fff;
             background: #14ffec;
             padding: 8px 18px;
@@ -291,14 +238,19 @@ $total_notifications += $vehicle_count;
             font-weight: 600;
             transition: all 0.3s ease;
         }
+        
+        .user-info a.nav-link:hover {
+             background: #0d7377;
+             transform: scale(1.05);
+        }
 
-        /* --- NEW STYLES FOR NOTIFICATION ICON --- */
+        /* --- NOTIFICATION STYLES --- */
         .notification-icon {
             position: relative;
             cursor: pointer;
-            color: #e0f7fa; /* Match other user text */
-            padding: 5px; /* Make it easier to click */
-            background: none; /* Remove button styles */
+            color: #e0f7fa;
+            padding: 5px;
+            background: none;
             border: none;
         }
 
@@ -309,15 +261,13 @@ $total_notifications += $vehicle_count;
             transition: stroke 0.3s ease;
         }
 
-        .notification-icon:hover svg {
-            stroke: #14ffec; /* Highlight on hover */
-        }
+        .notification-icon:hover svg { stroke: #14ffec; }
 
         .notification-badge {
             position: absolute;
             top: 0px;
             right: 0px;
-            background-color: #ff3b59; /* Bright red */
+            background-color: #ff3b59;
             color: #ffffff;
             border-radius: 50%;
             width: 18px;
@@ -327,13 +277,8 @@ $total_notifications += $vehicle_count;
             display: flex;
             align-items: center;
             justify-content: center;
-            border: 2px solid #1a1f3c; /* Match dark background */
+            border: 2px solid #1a1f3c;
         }
-        /* --- END NEW STYLES --- */
-
-        /* ... (Rest of your CSS) ... */
-
-        /* ... and the .nav-link styles ... */
     </style>
 </head>
 
@@ -342,16 +287,34 @@ $total_notifications += $vehicle_count;
         <h1>AUXIN Equipment Portal</h1>
         <div class="user-info">
 
-            <a href="notifications.php" class="notification-icon">
+            <a href="notifications.php" class="notification-icon" style="text-decoration: none; position: relative; margin-right: 20px; color: #fff;" onclick="document.getElementById('dashboard-badge').style.display='none';">
+
                 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
                     <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
                 </svg>
-                
-                <?php if ($total_notifications > 0): ?>
-                    <span class="notification-badge"><?= $total_notifications ?></span>
+
+                <?php if (isset($total_notifications) && $total_notifications > 0): ?>
+                    <span id="dashboard-badge" class="notification-badge" style="
+            position: absolute; 
+            top: -5px; 
+            right: -5px; 
+            background-color: #ff3b59; 
+            color: white; 
+            border-radius: 50%; 
+            width: 18px; 
+            height: 18px; 
+            display: flex; 
+            align-items: center; 
+            justify-content: center; 
+            font-size: 0.7rem; 
+            font-weight: bold;
+            border: 2px solid #1a1f3c;">
+                        <?= $total_notifications ?>
+                    </span>
                 <?php endif; ?>
             </a>
+
             <img src="<?= htmlspecialchars($_SESSION['profile_image_path']) ?>" alt="Profile" class="header-profile-pic">
             <span class="user-info-greeting"><?= htmlspecialchars($user['username']); ?></span>
 
@@ -406,6 +369,7 @@ $total_notifications += $vehicle_count;
     <footer>
         © <span><?php echo date('Y'); ?></span> AUXIN Equipment Management System | All Rights Reserved
     </footer>
+    <?php include 'auxinbot_widget.php'; ?>
 </body>
 
-</html>     
+</html>

@@ -1,33 +1,54 @@
 <?php
-// --- CONFIG & FUNCTIONS ---
-// Start session if not already started (important for notifications)
+// --- 1. SESSION & SECURITY (ALWAYS FIRST) ---
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-// --- 🔒 SECURITY CHECK ---
-// 1. Include your authentication functions first
+// Include Auth functions
 include_once(__DIR__ . "/../functions/auth.php");
+require_once(__DIR__ . '/../functions/auto_update.php');
 
-// 2. Check if user is logged in (redirects to login.php if not)
+updateExpiredReservations($mysqli);
+
+// Check if user is logged in
 checkAuth();
 
-// 3. Check if user is an 'Admin'
-// This protects the page from regular 'User' roles
+// Check if user is 'Admin'
 if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'Admin') {
     // Redirect non-admins to the regular user dashboard
     header("Location: dashboard.php");
     exit();
 }
-// --- END OF SECURITY BLOCK ---
+
+// --- 2. DATABASE CONNECTION ---
+// This file creates the $mysqli variable. It must be included BEFORE using $mysqli.
+include_once(__DIR__ . "/../config/db.php");
 
 
-// Database connection
-include_once(__DIR__ . "/../config/db.php"); // Using __DIR__
+// --- 3. NOTIFICATION LOGIC ---
+// Now that we have $mysqli, we can run the query safely.
+$user_id = $_SESSION['user_id'];
+$unread_count = 0; // Default value
 
-// Function files
-// *** IMPORTANT: Make sure your getMaintenance() function in maintenance.php
-// *** is now selecting the 'user_confirmed' column!
+$sql_count = "
+    SELECT 
+    (SELECT COUNT(*) FROM reservations WHERE user_id = ? AND is_read = 0) + 
+    (SELECT COUNT(*) FROM maintenance_tickets WHERE user_id = ? AND is_read = 0) + 
+    (SELECT COUNT(*) FROM vehicle_reservations WHERE user_id = ? AND is_read = 0) 
+    as total_unread
+";
+
+if ($stmt = $mysqli->prepare($sql_count)) {
+    $stmt->bind_param("iii", $user_id, $user_id, $user_id);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    if ($row = $result->fetch_assoc()) {
+        $unread_count = $row['total_unread'];
+    }
+    $stmt->close();
+}
+
+// --- 4. FUNCTION FILES ---
 include_once(__DIR__ . "/../functions/reservations.php");
 include_once(__DIR__ . "/../functions/equipment.php");
 include_once(__DIR__ . "/../functions/maintenance.php");
@@ -39,21 +60,21 @@ include_once(__DIR__ . "/../functions/drivers.php");
 include_once(__DIR__ . "/../functions/vehicle_reservations.php");
 
 
-// --- DATA FETCHING FOR TABLES & STATS ---
+// --- 5. DATA FETCHING FOR TABLES & STATS ---
 $reservations = getReservations($mysqli);
 $equipment = getEquipment($mysqli);
-$maintenance = getMaintenance($mysqli); // This must now return 'user_confirmed'
+$maintenance = getMaintenance($mysqli);
 $users = getUsers($mysqli);
 $personnel = getPersonnel($mysqli);
 $vehicles = getVehicles($mysqli);
 $drivers = getDrivers($mysqli);
 $vehicle_reservations = getVehicleReservations($mysqli);
 
-// Get data for the dashboard summary cards (ensure this function is updated)
+// Get data for the dashboard summary cards
 $report = getReportSummary($mysqli);
 
 
-// --- DATA FETCHING FOR CHARTS (REPORTS TAB) ---
+// --- 6. DATA FETCHING FOR CHARTS (REPORTS TAB) ---
 $equipmentStatusData = getEquipmentStatusReport($mysqli);
 $reservationStatusData = getReservationStatusReport($mysqli);
 $ticketStatusData = getTicketStatusReport($mysqli);
@@ -62,7 +83,30 @@ $ticketStatusData = getTicketStatusReport($mysqli);
 $jsonEquipmentData = json_encode($equipmentStatusData);
 $jsonReservationData = json_encode($reservationStatusData);
 $jsonTicketData = json_encode($ticketStatusData);
+
+// Example query for your Admin Dashboard file
+$sql = "SELECT vr.*, 
+        u.username AS user_name, 
+        v.name AS vehicle_name, 
+        d.username AS driver_name 
+        FROM vehicle_reservations vr
+        JOIN users u ON vr.user_id = u.id
+        LEFT JOIN vehicles v ON vr.assigned_vehicle_id = v.id
+        LEFT JOIN users d ON vr.assigned_driver_id = d.id
+        ORDER BY vr.date_needed DESC";
+
+// Top of admin_dashboard.php
+$personnel = $mysqli->query("SELECT * FROM personnel ORDER BY id DESC")->fetch_all(MYSQLI_ASSOC);
+$reservations = $mysqli->query("
+    SELECT r.*, u.username AS user_name, e.name AS equipment_name 
+    FROM reservations r
+    LEFT JOIN users u ON r.user_id = u.id
+    LEFT JOIN equipment e ON r.equipment_id = e.id
+    ORDER BY r.id DESC
+")->fetch_all(MYSQLI_ASSOC);
+
 ?>
+
 <!DOCTYPE html>
 <html lang="en">
 
@@ -72,6 +116,231 @@ $jsonTicketData = json_encode($ticketStatusData);
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
+        /* FACILITY CALENDAR STYLES */
+        .calendar-wrapper {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 15px;
+            padding: 20px;
+            margin-bottom: 30px;
+        }
+
+        .calendar-header {
+            text-align: center;
+            color: #14ffec;
+            font-size: 1.2rem;
+            font-weight: 600;
+            margin-bottom: 20px;
+        }
+
+        .calendar-grid {
+            display: grid;
+            grid-template-columns: repeat(7, 1fr);
+            gap: 8px;
+        }
+
+        .cal-cell {
+            background: rgba(255, 255, 255, 0.03);
+            min-height: 100px;
+            padding: 5px;
+            border-radius: 8px;
+            border: 1px solid transparent;
+        }
+
+        .status-Completed {
+            background: rgba(0, 123, 255, 0.2);
+            color: #007bff;
+            border: 1px solid #007bff;
+        }
+
+        .cal-cell:hover {
+            background: rgba(255, 255, 255, 0.08);
+        }
+
+        .cal-cell-header {
+            text-align: center;
+            color: #b2dfdb;
+            font-size: 0.8rem;
+            padding-bottom: 10px;
+            text-transform: uppercase;
+        }
+
+        .day-number {
+            font-weight: bold;
+            color: #fff;
+            display: block;
+            margin-bottom: 5px;
+            font-size: 0.9rem;
+        }
+
+        /* Event Bars */
+        .cal-event-bar {
+            display: block;
+            font-size: 0.7rem;
+            padding: 3px 6px;
+            margin-bottom: 2px;
+            border-radius: 4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            cursor: help;
+            position: relative;
+        }
+
+        .status-Approved {
+            background: rgba(20, 255, 236, 0.2);
+            color: #14ffec;
+            border: 1px solid rgba(20, 255, 236, 0.3);
+        }
+
+        .status-Pending {
+            background: rgba(255, 193, 7, 0.2);
+            color: #ffc107;
+            border: 1px solid rgba(255, 193, 7, 0.3);
+        }
+
+        /* Tooltip */
+        .cal-event-bar:hover::after {
+            content: attr(data-tooltip);
+            position: absolute;
+            bottom: 100%;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #0a192f;
+            border: 1px solid #14ffec;
+            color: #fff;
+            padding: 8px;
+            border-radius: 5px;
+            font-size: 0.75rem;
+            width: 150px;
+            white-space: normal;
+            z-index: 100;
+        }
+
+        /* --- CALENDAR STYLES --- */
+        .calendar-wrapper {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 15px;
+            padding: 20px;
+            margin-bottom: 30px;
+        }
+
+        .calendar-header {
+            text-align: center;
+            color: #14ffec;
+            font-size: 1.2rem;
+            font-weight: 600;
+            margin-bottom: 20px;
+        }
+
+        .calendar-grid {
+            display: grid;
+            grid-template-columns: repeat(7, 1fr);
+            /* 7 Days */
+            gap: 8px;
+        }
+
+        .cal-cell {
+            background: rgba(255, 255, 255, 0.03);
+            min-height: 100px;
+            padding: 8px;
+            border-radius: 8px;
+            position: relative;
+            border: 1px solid transparent;
+            transition: 0.2s;
+        }
+
+        .cal-cell:hover {
+            background: rgba(255, 255, 255, 0.08);
+        }
+
+        .cal-cell-header {
+            text-align: center;
+            font-weight: 600;
+            color: #b2dfdb;
+            padding-bottom: 10px;
+            text-transform: uppercase;
+            font-size: 0.8rem;
+            letter-spacing: 1px;
+        }
+
+        .day-number {
+            font-weight: bold;
+            color: #fff;
+            margin-bottom: 5px;
+            display: block;
+        }
+
+        .cal-event-dot {
+            display: block;
+            font-size: 0.7rem;
+            padding: 3px 6px;
+            margin-bottom: 3px;
+            border-radius: 4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            cursor: help;
+        }
+
+        /* Color coding for status */
+        .event-Approved {
+            background: rgba(20, 255, 236, 0.2);
+            color: #14ffec;
+            border: 1px solid rgba(20, 255, 236, 0.3);
+        }
+
+        .event-Pending {
+            background: rgba(255, 193, 7, 0.2);
+            color: #ffc107;
+            border: 1px solid rgba(255, 193, 7, 0.3);
+        }
+
+        .event-Rejected {
+            background: rgba(220, 53, 69, 0.2);
+            color: #dc3545;
+            text-decoration: line-through;
+            opacity: 0.7;
+        }
+
+        .event-Completed {
+            background: rgba(0, 123, 255, 0.2);
+            color: #007bff;
+        }
+
+        /* Tooltip on Hover */
+        .cal-cell .tooltip {
+            display: none;
+            position: absolute;
+            bottom: 100%;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #0a192f;
+            border: 1px solid #14ffec;
+            padding: 10px;
+            z-index: 20;
+            width: 220px;
+            border-radius: 8px;
+            box-shadow: 0 5px 20px rgba(0, 0, 0, 0.6);
+            pointer-events: none;
+            text-align: left;
+        }
+
+        .cal-cell:hover .tooltip {
+            display: block;
+        }
+
+        .tooltip-item {
+            margin-bottom: 5px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+            padding-bottom: 3px;
+        }
+
+        .tooltip-item:last-child {
+            border: none;
+        }
+
         /* General Reset */
         * {
             margin: 0;
@@ -858,25 +1127,45 @@ $jsonTicketData = json_encode($ticketStatusData);
             <header class="header">
                 <h2 id="section-title">Dashboard</h2>
                 <div class="user-profile">
-                    <div id="notification-bell-container" style="position: relative; margin-right: 20px; cursor: pointer;">
-                        <span style="font-size: 1.5rem;">🔔</span>
-                        <span id="notification-badge-main" class="notification-badge" style="position: absolute; top: -5px; right: -8px;"></span>
-                    </div>
+                    <a href="notifications.php" style="text-decoration: none; color: inherit;" onclick="document.getElementById('notification-badge-main').style.display='none';">
+                        <div id="notification-bell-container" style="position: relative; margin-right: 20px; cursor: pointer;">
+
+                            <span style="font-size: 1.5rem;">🔔</span>
+
+                            <?php if ($unread_count > 0): ?>
+                                <span id="notification-badge-main"
+                                    class="notification-badge"
+                                    style="position: absolute; 
+                         top: -5px; 
+                         right: -8px; 
+                         background-color: #ff3b59; 
+                         color: white; 
+                         border-radius: 50%; 
+                         padding: 2px 6px; 
+                         font-size: 0.75rem; 
+                         font-weight: bold;
+                         border: 2px solid #1a1f3c;">
+                                    <?= $unread_count ?>
+                                </span>
+                            <?php endif; ?>
+
+                        </div>
+                    </a>
                     <div class="avatar">AD</div>
                     <span><?php echo htmlspecialchars($_SESSION['username']); ?></span>
                     <button id="openLogoutModalBtn" class="logout-btn" style="cursor: pointer;">Logout</button>
-                    <div id="logoutConfirmModal" class="modal-overlay">
-                        <div class="modal-content">
-                            <h3>Confirm Logout</h3>
-                            <p>Are you sure you want to log out of the administration dashboard?</p>
-                            <div class="modal-actions">
-                                <button id="cancelLogoutBtn" type="button" class="modal-btn cancel">Cancel</button>
-                                <a id="confirmLogoutLink" href="login.php" class="modal-btn reject">Yes, Log Out</a>
-                            </div>
-                        </div>
-                    </div>
                 </div>
             </header>
+            <div id="logoutConfirmModal" class="modal-overlay">
+                <div class="modal-content">
+                    <h3>Confirm Logout</h3>
+                    <p>Are you sure you want to log out of the administration dashboard?</p>
+                    <div class="modal-actions">
+                        <button id="cancelLogoutBtn" type="button" class="modal-btn cancel">Cancel</button>
+                        <a id="confirmLogoutLink" href="login.php" class="modal-btn reject">Yes, Log Out</a>
+                    </div>
+                </div>
+            </div>
 
             <div class="content">
                 <section id="dashboard" class="section active">
@@ -909,65 +1198,231 @@ $jsonTicketData = json_encode($ticketStatusData);
                 </section>
 
                 <section id="reservations" class="section">
-                    <div class="filter-container form-group">
-                        <label for="reservationStatusFilter">Filter by Status:</label>
-                        <select id="reservationStatusFilter">
+
+                    <div class="filter-container form-group" style="max-width: 300px; margin-bottom: 20px;">
+                        <label for="reservationStatusFilter" style="display:block; margin-bottom:5px; color:#b2dfdb;">Filter by Status:</label>
+                        <select id="reservationStatusFilter" onchange="filterReservations()" style="width:100%; padding:10px; background:rgba(255,255,255,0.1); color:#fff; border:1px solid #444; border-radius:5px;">
                             <option value="all">Show All</option>
                             <option value="Pending">Pending</option>
                             <option value="Approved">Approved</option>
                             <option value="Rejected">Rejected</option>
+                            <option value="Completed">Completed</option>
                         </select>
                     </div>
+
+                    <?php
+                    // --- CALENDAR DATA LOGIC ---
+                    $c_month = date('m');
+                    $c_year = date('Y');
+                    $daysInMonth = cal_days_in_month(CAL_GREGORIAN, $c_month, $c_year);
+                    $firstDayOfWeek = date('w', strtotime("$c_year-$c_month-01"));
+
+                    // Fetch Reservations for Calendar
+                    // We join with 'equipment' and 'users' to get names for the tooltip
+                    $cal_sql = "SELECT r.*, e.name as equip_name, u.username 
+                FROM reservations r
+                JOIN equipment e ON r.equipment_id = e.id
+                JOIN users u ON r.user_id = u.id
+                WHERE r.status IN ('Approved', 'Pending') 
+                AND (MONTH(r.date_needed) = ? OR MONTH(r.date_return) = ?) 
+                AND YEAR(r.date_needed) = ?";
+
+                    $cal_stmt = $mysqli->prepare($cal_sql);
+                    $cal_stmt->bind_param("sss", $c_month, $c_month, $c_year);
+                    $cal_stmt->execute();
+                    $cal_res = $cal_stmt->get_result();
+
+                    // Map reservations to days
+                    $facility_calendar = [];
+                    while ($row = $cal_res->fetch_assoc()) {
+                        $start = strtotime($row['date_needed']);
+                        $end = strtotime($row['date_return']);
+
+                        // Loop through every day of the month to handle multi-day bookings
+                        for ($day = 1; $day <= $daysInMonth; $day++) {
+                            $current_date_str = "$c_year-$c_month-" . str_pad($day, 2, '0', STR_PAD_LEFT);
+                            $current_time = strtotime($current_date_str);
+
+                            if ($current_time >= $start && $current_time <= $end) {
+                                $facility_calendar[$day][] = $row;
+                            }
+                        }
+                    }
+                    $cal_stmt->close();
+                    ?>
+
+                    <div class="calendar-wrapper">
+                        <div class="calendar-header">📅 Facility Schedule - <?php echo date('F Y'); ?></div>
+
+                        <div class="calendar-grid">
+                            <div class="cal-cell-header">Sun</div>
+                            <div class="cal-cell-header">Mon</div>
+                            <div class="cal-cell-header">Tue</div>
+                            <div class="cal-cell-header">Wed</div>
+                            <div class="cal-cell-header">Thu</div>
+                            <div class="cal-cell-header">Fri</div>
+                            <div class="cal-cell-header">Sat</div>
+
+                            <?php
+                            // Empty cells for offset
+                            for ($i = 0; $i < $firstDayOfWeek; $i++) {
+                                echo '<div class="cal-cell" style="background:transparent; border:none;"></div>';
+                            }
+
+                            // Days
+                            for ($day = 1; $day <= $daysInMonth; $day++) {
+                                echo '<div class="cal-cell">';
+                                echo '<span class="day-number">' . $day . '</span>';
+
+                                if (isset($facility_calendar[$day])) {
+                                    foreach ($facility_calendar[$day] as $evt) {
+
+                                        // Tooltip Data Construction
+                                        $who = htmlspecialchars($evt['username']);
+                                        $dept = !empty($evt['department']) ? htmlspecialchars($evt['department']) : 'N/A';
+                                        $purpose = htmlspecialchars($evt['purpose']);
+
+                                        // "User: John (IT Dept) | Purpose: Meeting"
+                                        $tooltip_text = "User: $who ($dept) | Purpose: $purpose";
+
+                                        echo '<div class="cal-event-bar status-' . htmlspecialchars($evt['status']) . '" 
+                                   data-tooltip="' . $tooltip_text . '">';
+                                        echo htmlspecialchars($evt['equip_name']);
+                                        echo '</div>';
+                                    }
+                                }
+                                echo '</div>';
+                            }
+                            ?>
+                        </div>
+                    </div>
+
                     <div class="table-container">
                         <div class="table-header">Manage Reservations</div>
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>ID</th>
-                                    <th>User</th>
-                                    <th>Facility</th>
-                                    <th>Date Needed</th>
-                                    <th>Department</th>
-                                    <th>Purpose</th>
-                                    <th>Status</th>
-                                    <th>Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php foreach ($reservations as $r): ?>
+
+                        <div style="overflow-x: auto;">
+                            <table id="reservationsTable">
+                                <thead>
                                     <tr>
-                                        <td><?= $r['id'] ?></td>
-                                        <td><?= htmlspecialchars($r['user_name']) ?></td>
-                                        <td><?= htmlspecialchars($r['equipment_name']) ?></td>
-                                        <td><?= htmlspecialchars($r['date_needed']) ?></td>
-                                        <td><?= htmlspecialchars($r['department'] ?? 'N/A') ?></td>
-                                        <td><?= htmlspecialchars($r['purpose']) ?></td>
-                                        <td>
-                                            <span class="status-badge status-<?= htmlspecialchars($r['status']) ?>">
-                                                <?= htmlspecialchars($r['status']) ?>
-                                            </span>
-                                        </td>
-                                        <td>
-                                            <?php if ($r['status'] == 'Pending'): ?>
-                                                <a href="actions/update_reservation_status.php?id=<?= $r['id'] ?>&action=approve" class="action-btn approve">Approve</a>
-                                                <a href="actions/update_reservation_status.php?id=<?= $r['id'] ?>&action=reject" class="action-btn reject">Reject</a>
-                                            <?php else: ?>
-                                                N/A
-                                            <?php endif; ?>
-                                        </td>
+                                        <th>ID</th>
+                                        <th>User & Dept</th>
+                                        <th>Facility</th>
+                                        <th>Schedule</th>
+                                        <th>Urgency</th>
+                                        <th>Purpose</th>
+                                        <th>Status</th>
+                                        <th>Actions</th>
                                     </tr>
-                                <?php endforeach; ?>
-                                <?php if (empty($reservations)): ?>
-                                    <tr>
-                                        <td colspan="8" style="text-align: center;">No reservations found.</td>
-                                    </tr>
-                                <?php endif; ?>
-                            </tbody>
-                        </table>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ($reservations as $r): ?>
+                                        <tr class="res-row status-<?= htmlspecialchars($r['status']) ?>">
+                                            <td><?= $r['id'] ?></td>
+
+                                            <td>
+                                                <strong style="color: #14ffec;"><?= htmlspecialchars($r['user_name']) ?></strong>
+                                                <div style="font-size: 0.85em; color: #aaa;">
+                                                    <?= htmlspecialchars($r['department'] ?? 'N/A') ?>
+                                                </div>
+                                            </td>
+
+                                            <td><?= htmlspecialchars($r['equipment_name']) ?></td>
+
+                                            <td>
+                                                <div style="font-size: 0.9em;">
+                                                    <span style="color: #4db6ac;">From:</span> <?= date('M d', strtotime($r['date_needed'])) ?>
+                                                </div>
+                                                <div style="font-size: 0.9em;">
+                                                    <span style="color: #ff8a65;">To:</span> &nbsp;&nbsp;&nbsp;&nbsp;<?= date('M d', strtotime($r['date_return'])) ?>
+                                                </div>
+                                            </td>
+
+                                            <td style="font-weight: 600;">
+                                                <?php
+                                                $urg = $r['urgency_level'] ?? 'Normal';
+                                                $color = '#fff';
+                                                if ($urg == 'Low') $color = '#81c784';
+                                                if ($urg == 'High') $color = '#ffb74d';
+                                                if ($urg == 'Urgent') $color = '#ff5252';
+                                                ?>
+                                                <span style="color: <?= $color ?>"><?= htmlspecialchars($urg) ?></span>
+                                            </td>
+
+                                            <td>
+                                                <div style="max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="<?= htmlspecialchars($r['purpose']) ?>">
+                                                    <?= htmlspecialchars($r['purpose']) ?>
+                                                </div>
+                                            </td>
+
+                                            <td>
+                                                <span class="status-badge status-<?= htmlspecialchars($r['status']) ?>">
+                                                    <?= htmlspecialchars($r['status']) ?>
+                                                </span>
+                                            </td>
+
+                                            <td>
+                                                <?php if ($r['status'] == 'Pending'): ?>
+                                                    <div style="display: flex; gap: 5px;">
+                                                        <a href="actions/update_reservation_status.php?id=<?= $r['id'] ?>&action=approve"
+                                                            class="action-btn approve"
+                                                            style="padding: 5px 10px; font-size: 0.8em;">Approve</a>
+
+                                                        <a href="actions/update_reservation_status.php?id=<?= $r['id'] ?>&action=reject"
+                                                            class="action-btn reject"
+                                                            style="padding: 5px 10px; font-size: 0.8em;"
+                                                            onclick="return confirm('Reject this request?')">Reject</a>
+                                                    </div>
+                                                <?php elseif ($r['status'] == 'Approved'): ?>
+                                                    <a href="actions/update_reservation_status.php?id=<?= $r['id'] ?>&action=complete"
+                                                        class="action-btn finish"
+                                                        style="padding: 5px 10px; font-size: 0.8em; background: #2196F3; color: white;"
+                                                        onclick="return confirm('Mark as returned/completed?')">Complete</a>
+                                                <?php else: ?>
+                                                    <span style="color: #777;">-</span>
+                                                <?php endif; ?>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+
+                                    <?php if (empty($reservations)): ?>
+                                        <tr>
+                                            <td colspan="8" style="text-align: center;">No reservations found.</td>
+                                        </tr>
+                                    <?php endif; ?>
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 </section>
 
+                <script>
+                    function filterReservations() {
+                        var input, filter, table, tr, i;
+                        input = document.getElementById("reservationStatusFilter");
+                        filter = input.value.toUpperCase();
+                        table = document.getElementById("reservationsTable");
+                        tr = table.getElementsByTagName("tr");
+
+                        for (i = 1; i < tr.length; i++) {
+                            // If filter is "ALL", show everything
+                            if (filter === "ALL") {
+                                tr[i].style.display = "";
+                            } else {
+                                // Check if the row has the class corresponding to the status
+                                if (tr[i].classList.contains('status-' + input.value)) {
+                                    tr[i].style.display = "";
+                                } else {
+                                    tr[i].style.display = "none";
+                                }
+                            }
+                        }
+                    }
+                </script>
+
                 <section id="equipment" class="section">
+
+
+
                     <div id="addFacilityFormContainer" class="form-container" style="display: none;">
                         <div class="form-header">
                             Add New Facility
@@ -1001,9 +1456,11 @@ $jsonTicketData = json_encode($ticketStatusData);
                             <button type="submit" class="submit-btn">Add Facility</button>
                         </form>
                     </div>
+
                     <div class="add-btn-container">
                         <button id="showAddFormBtn" class="submit-btn">Add New Facility</button>
                     </div>
+
                     <div class="table-container">
                         <div class="table-header">Facility List</div>
                         <table>
@@ -1024,9 +1481,13 @@ $jsonTicketData = json_encode($ticketStatusData);
                                         <td><?= $eq['id'] ?></td>
                                         <td><?= htmlspecialchars($eq['name']) ?></td>
                                         <td><?= htmlspecialchars($eq['location']) ?></td>
-                                        <td><?= htmlspecialchars($eq['status']) ?></td>
+                                        <td>
+                                            <span class="status-badge status-<?= str_replace(' ', '', $eq['status']) ?>">
+                                                <?= htmlspecialchars($eq['status']) ?>
+                                            </span>
+                                        </td>
                                         <td><?= htmlspecialchars($eq['condition_status']) ?></td>
-                                        <td><?= htmlspecialchars($eq['description'] ?? '') ?></td>
+                                        <td><?= htmlspecialchars($eq['description'] ?? '-') ?></td>
                                         <td>
                                             <button class="action-btn approve open-update-modal-btn"
                                                 data-id="<?= $eq['id'] ?>"
@@ -1133,80 +1594,310 @@ $jsonTicketData = json_encode($ticketStatusData);
                             Add New Personnel
                             <a id="closeAddPersonnelBtn" class="close-btn" href="#">&times;</a>
                         </div>
+
                         <form action="actions/add_personnel.php" method="POST">
-                            <div class="form-group">
-                                <label for="personnel-name">Full Name</label>
-                                <input type="text" id="personnel-name" name="name" required>
+                            <div class="row-group" style="display: flex; gap: 15px;">
+                                <div class="form-group" style="flex: 1;">
+                                    <label for="employee_id">Employee ID No.</label>
+                                    <input type="text" id="employee_id" name="employee_id" placeholder="e.g., EMP-001" required>
+                                </div>
+                                <div class="form-group" style="flex: 2;">
+                                    <label for="personnel-name">Full Name</label>
+                                    <input type="text" id="personnel-name" name="name" placeholder="e.g., Juan Dela Cruz" required>
+                                </div>
                             </div>
-                            <div class="form-group">
-                                <label for="personnel-specialty">Specialty</label>
-                                <input type="text" id="personnel-specialty" name="specialty" required>
+
+                            <div class="row-group" style="display: flex; gap: 15px;">
+                                <div class="form-group" style="flex: 1;">
+                                    <label for="sector">Sector / Department</label>
+                                    <select id="sector" name="sector">
+                                        <option value="Maintenance">Maintenance</option>
+                                        <option value="Operations">Operations</option>
+                                        <option value="IT & Tech">IT & Tech</option>
+                                        <option value="Admin">Administration</option>
+                                        <option value="Logistics">Logistics</option>
+                                        <option value="Other">Other</option>
+                                    </select>
+                                </div>
+                                <div class="form-group" style="flex: 1;">
+                                    <label for="personnel-specialty">Specialty / Position</label>
+                                    <input type="text" id="personnel-specialty" name="specialty" placeholder="e.g., Senior Mechanic" required>
+                                </div>
                             </div>
-                            <div class="form-group">
-                                <label for="personnel-availability">Availability</label>
-                                <select id="personnel-availability" name="availability">
-                                    <option value="Available">Available</option>
-                                    <option value="Offline">Offline</option>
-                                    <option value="On Job">On Job</option>
-                                </select>
+
+                            <div class="row-group" style="display: flex; gap: 15px;">
+                                <div class="form-group" style="flex: 1;">
+                                    <label for="employment_status">Employment Status</label>
+                                    <select id="employment_status" name="employment_status">
+                                        <option value="Regular">Regular</option>
+                                        <option value="Probationary">Probationary</option>
+                                        <option value="Contractual">Contractual</option>
+                                    </select>
+                                </div>
+                                <div class="form-group" style="flex: 1;">
+                                    <label for="contact_number">Contact Number</label>
+                                    <input type="text" id="contact_number" name="contact_number" placeholder="0912 345 6789" required>
+                                </div>
                             </div>
+
+                            <div class="row-group" style="display: flex; gap: 15px;">
+                                <div class="form-group" style="flex: 2;">
+                                    <label for="address">Home Address</label>
+                                    <input type="text" id="address" name="address" placeholder="Complete address..." required>
+                                </div>
+                                <div class="form-group" style="flex: 1;">
+                                    <label for="personnel-availability">Availability</label>
+                                    <select id="personnel-availability" name="availability">
+                                        <option value="Available">Available</option>
+                                        <option value="Offline">Offline</option>
+                                        <option value="On Job">On Job</option>
+                                    </select>
+                                </div>
+                            </div>
+
                             <button type="submit" class="submit-btn">Add Personnel</button>
                         </form>
                     </div>
+
                     <div class="add-btn-container">
                         <button id="showAddPersonnelBtn" class="submit-btn">Add New Personnel</button>
                     </div>
+
                     <div class="table-container">
                         <div class="table-header">Personnel List</div>
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>ID</th>
-                                    <th>Name</th>
-                                    <th>Specialty</th>
-                                    <th>Availability</th>
-                                    <th>Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php foreach ($personnel as $p): ?>
+                        <div style="overflow-x: auto;">
+                            <div id="editPersonnelModal" class="form-container" style="display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1000; width: 90%; max-width: 700px; background: #0b1623; border: 1px solid #14ffec; box-shadow: 0 0 20px rgba(20, 255, 236, 0.2);">
+
+                                <div class="form-header" style="border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px; margin-bottom: 20px;">
+                                    <h3 style="color: #14ffec; margin: 0;">Edit Personnel</h3>
+                                    <button onclick="closeEditModal()" style="background: none; border: none; color: #fff; font-size: 1.5rem; cursor: pointer; float: right;">&times;</button>
+                                </div>
+
+                                <form action="actions/update_personnel.php" method="POST">
+                                    <input type="hidden" id="edit_id" name="id">
+
+                                    <div class="row-group" style="display: flex; gap: 15px;">
+                                        <div class="form-group" style="flex: 1;">
+                                            <label style="color: #b2dfdb;">Employee ID</label>
+                                            <input type="text" id="edit_employee_id" name="employee_id" required style="width: 100%; padding: 8px; background: rgba(255,255,255,0.1); border: 1px solid #444; color: #fff;">
+                                        </div>
+                                        <div class="form-group" style="flex: 2;">
+                                            <label style="color: #b2dfdb;">Full Name</label>
+                                            <input type="text" id="edit_name" name="name" required style="width: 100%; padding: 8px; background: rgba(255,255,255,0.1); border: 1px solid #444; color: #fff;">
+                                        </div>
+                                    </div>
+
+                                    <div class="row-group" style="display: flex; gap: 15px; margin-top: 10px;">
+                                        <div class="form-group" style="flex: 1;">
+                                            <label style="color: #b2dfdb;">Sector</label>
+                                            <select id="edit_sector" name="sector" style="width: 100%; padding: 8px; background: rgba(255,255,255,0.1); border: 1px solid #444; color: #fff;">
+                                                <option value="Maintenance">Maintenance</option>
+                                                <option value="Operations">Operations</option>
+                                                <option value="IT & Tech">IT & Tech</option>
+                                                <option value="Admin">Administration</option>
+                                                <option value="Logistics">Logistics</option>
+                                                <option value="Other">Other</option>
+                                            </select>
+                                        </div>
+                                        <div class="form-group" style="flex: 1;">
+                                            <label style="color: #b2dfdb;">Specialty</label>
+                                            <input type="text" id="edit_specialty" name="specialty" required style="width: 100%; padding: 8px; background: rgba(255,255,255,0.1); border: 1px solid #444; color: #fff;">
+                                        </div>
+                                    </div>
+
+                                    <div class="row-group" style="display: flex; gap: 15px; margin-top: 10px;">
+                                        <div class="form-group" style="flex: 1;">
+                                            <label style="color: #b2dfdb;">Status</label>
+                                            <select id="edit_employment_status" name="employment_status" style="width: 100%; padding: 8px; background: rgba(255,255,255,0.1); border: 1px solid #444; color: #fff;">
+                                                <option value="Regular">Regular</option>
+                                                <option value="Probationary">Probationary</option>
+                                                <option value="Contractual">Contractual</option>
+                                            </select>
+                                        </div>
+                                        <div class="form-group" style="flex: 1;">
+                                            <label style="color: #b2dfdb;">Contact</label>
+                                            <input type="text" id="edit_contact_number" name="contact_number" required style="width: 100%; padding: 8px; background: rgba(255,255,255,0.1); border: 1px solid #444; color: #fff;">
+                                        </div>
+                                    </div>
+
+                                    <div class="row-group" style="display: flex; gap: 15px; margin-top: 10px;">
+                                        <div class="form-group" style="flex: 2;">
+                                            <label style="color: #b2dfdb;">Address</label>
+                                            <input type="text" id="edit_address" name="address" required style="width: 100%; padding: 8px; background: rgba(255,255,255,0.1); border: 1px solid #444; color: #fff;">
+                                        </div>
+                                        <div class="form-group" style="flex: 1;">
+                                            <label style="color: #b2dfdb;">Availability</label>
+                                            <select id="edit_availability" name="availability" style="width: 100%; padding: 8px; background: rgba(255,255,255,0.1); border: 1px solid #444; color: #fff;">
+                                                <option value="Available">Available</option>
+                                                <option value="Offline">Offline</option>
+                                                <option value="On Job">On Job</option>
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    <button type="submit" class="submit-btn" style="margin-top: 20px; width: 100%; background: #14ffec; color: #000; font-weight: bold; border: none; padding: 10px; cursor: pointer;">Save Changes</button>
+                                </form>
+                            </div>
+
+                            <div id="modalOverlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 999;" onclick="closeEditModal()"></div>
+                            <table>
+                                <thead>
                                     <tr>
-                                        <td><?= $p['id'] ?></td>
-                                        <td><?= htmlspecialchars($p['name']) ?></td>
-                                        <td><?= htmlspecialchars($p['specialty']) ?></td>
-                                        <td><?= htmlspecialchars($p['availability']) ?></td>
-                                        <td>
-                                            <a href="actions/delete_personnel.php?id=<?= $p['id'] ?>"
-                                                class="action-btn reject"
-                                                onclick="return confirm('Deactivate this person?');">
-                                                Delete
-                                            </a>
-                                        </td>
+                                        <th>ID</th>
+                                        <th>Name</th>
+                                        <th>Sector & Role</th>
+                                        <th>Contact & Status</th>
+                                        <th>Address</th>
+                                        <th>Actions</th>
                                     </tr>
-                                <?php endforeach; ?>
-                                <?php if (empty($personnel)): ?>
-                                    <tr>
-                                        <td colspan="5" style="text-align: center;">No personnel found.</td>
-                                    </tr>
-                                <?php endif; ?>
-                            </tbody>
-                        </table>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ($personnel as $p): ?>
+                                        <tr>
+                                            <td><strong><?= htmlspecialchars($p['employee_id'] ?? '-') ?></strong></td>
+
+                                            <td><?= htmlspecialchars($p['name']) ?></td>
+
+                                            <td>
+                                                <div style="color: #14ffec; font-weight:600;"><?= htmlspecialchars($p['sector'] ?? 'General') ?></div>
+                                                <div style="font-size: 0.9em;"><?= htmlspecialchars($p['specialty']) ?></div>
+                                            </td>
+
+                                            <td>
+                                                <div>📞 <?= htmlspecialchars($p['contact_number'] ?? 'N/A') ?></div>
+                                                <small style="color: #ccc;"><?= htmlspecialchars($p['employment_status'] ?? 'Regular') ?></small>
+                                            </td>
+
+                                            <td style="max-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="<?= htmlspecialchars($p['address'] ?? '') ?>">
+                                                <?= htmlspecialchars($p['address'] ?? 'N/A') ?>
+                                            </td>
+
+                                            <td>
+                                                <button type="button"
+                                                    class="action-btn"
+                                                    style="background: #17a2b8; border: none; color: white; padding: 5px 10px; margin-right: 5px; cursor: pointer; border-radius: 4px;"
+                                                    onclick='openEditModal(<?php echo json_encode($p); ?>)'>
+                                                    Edit
+                                                </button>
+                                                <a href="actions/delete_personnel.php?id=<?= $p['id'] ?>"
+                                                    class="action-btn reject"
+                                                    onclick="return confirm('Deactivate this person?');">
+                                                    Delete
+                                                </a>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                    <?php if (empty($personnel)): ?>
+                                        <tr>
+                                            <td colspan="6" style="text-align: center;">No personnel found.</td>
+                                        </tr>
+                                    <?php endif; ?>
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 </section>
 
                 <section id="vehicle_requests" class="section">
+
+                    <?php
+                    // --- CALENDAR LOGIC START ---
+                    // 1. Get current month details
+                    $c_month = date('m');
+                    $c_year = date('Y');
+                    $daysInMonth = cal_days_in_month(CAL_GREGORIAN, $c_month, $c_year);
+                    // 0 = Sun, 6 = Sat. We need to know which day the 1st falls on.
+                    $firstDayOfWeek = date('w', strtotime("$c_year-$c_month-01"));
+
+                    // 2. Group Requests by Day
+                    $calendar_data = [];
+                    if (!empty($vehicle_reservations)) {
+                        foreach ($vehicle_reservations as $req) {
+                            // Check if request is in current month
+                            $r_time = strtotime($req['date_needed']);
+                            if (date('m', $r_time) == $c_month && date('Y', $r_time) == $c_year) {
+                                $day = intval(date('d', $r_time));
+                                $calendar_data[$day][] = $req;
+                            }
+                        }
+                    }
+                    // --- CALENDAR LOGIC END ---
+                    ?>
+
+                    <div class="calendar-wrapper">
+                        <div class="calendar-header">
+                            📅 Schedule for <?php echo date('F Y'); ?>
+                        </div>
+
+                        <div class="calendar-grid">
+                            <div class="cal-cell-header">Sun</div>
+                            <div class="cal-cell-header">Mon</div>
+                            <div class="cal-cell-header">Tue</div>
+                            <div class="cal-cell-header">Wed</div>
+                            <div class="cal-cell-header">Thu</div>
+                            <div class="cal-cell-header">Fri</div>
+                            <div class="cal-cell-header">Sat</div>
+
+                            <?php
+                            // 1. Empty cells before the 1st of the month
+                            for ($i = 0; $i < $firstDayOfWeek; $i++) {
+                                echo '<div class="cal-cell" style="background:transparent; border:none;"></div>';
+                            }
+
+                            // 2. Days of the month
+                            for ($day = 1; $day <= $daysInMonth; $day++) {
+                                $hasEvents = isset($calendar_data[$day]);
+                                echo '<div class="cal-cell">';
+                                echo '<span class="day-number">' . $day . '</span>';
+
+                                // If events exist for this day
+                                if ($hasEvents) {
+                                    echo '<div class="tooltip">';
+                                    foreach ($calendar_data[$day] as $evt) {
+                                        // Small colored dot/bar for the calendar view
+                                        echo '<div class="cal-event-dot event-' . htmlspecialchars($evt['status']) . '">';
+                                        echo date('H:i', strtotime($evt['date_needed'])) . ' - ' . htmlspecialchars($evt['destination']);
+                                        echo '</div>';
+
+                                        // Full details inside the tooltip
+                                        echo '<div class="tooltip-item">';
+                                        echo '<strong style="color:#14ffec">' . date('H:i', strtotime($evt['date_needed'])) . '</strong><br>';
+                                        echo 'To: ' . htmlspecialchars($evt['destination']) . '<br>';
+                                        echo 'Driver: ' . ($evt['driver_name'] ? htmlspecialchars($evt['driver_name']) : 'Unassigned') . '<br>';
+                                        echo 'Status: ' . htmlspecialchars($evt['status']);
+                                        echo '</div>';
+                                    }
+                                    echo '</div>'; // End Tooltip
+
+                                    // Visual dots for the grid (Show max 3 to prevent overflow)
+                                    $count = 0;
+                                    foreach ($calendar_data[$day] as $evt) {
+                                        if ($count < 3) {
+                                            echo '<span class="cal-event-dot event-' . htmlspecialchars($evt['status']) . '">';
+                                            echo date('H:i', strtotime($evt['date_needed']));
+                                            echo '</span>';
+                                        }
+                                        $count++;
+                                    }
+                                    if ($count > 3) echo '<small style="color:#aaa">+ ' . ($count - 3) . ' more</small>';
+                                }
+                                echo '</div>'; // End Cell
+                            }
+                            ?>
+                        </div>
+                    </div>
                     <div class="table-container">
-                        <div class="table-header">Vehicle Requests</div>
+                        <div class="table-header">Vehicle Requests List</div>
                         <table>
                             <thead>
                                 <tr>
                                     <th>ID</th>
                                     <th>User</th>
-                                    <th>Destination</th>
-                                    <th>Date</th>
+                                    <th>Destination & Purpose</th>
+                                    <th>Schedule</th>
+                                    <th>Pax</th>
                                     <th>Status</th>
-                                    <th>Vehicle</th>
-                                    <th>Driver</th>
+                                    <th>Assigned To</th>
                                     <th>Actions</th>
                                 </tr>
                             </thead>
@@ -1214,16 +1905,43 @@ $jsonTicketData = json_encode($ticketStatusData);
                                 <?php foreach ($vehicle_reservations as $vr): ?>
                                     <tr>
                                         <td><?= $vr['id'] ?></td>
-                                        <td><?= htmlspecialchars($vr['user_name']) ?></td>
-                                        <td><?= htmlspecialchars($vr['destination']) ?></td>
-                                        <td><?= htmlspecialchars($vr['date_needed']) ?></td>
+                                        <td><strong><?= htmlspecialchars($vr['user_name']) ?></strong></td>
+                                        <td>
+                                            <?= htmlspecialchars($vr['destination']) ?>
+                                            <div style="font-size: 0.8em; color: #ccc; margin-top: 4px;">
+                                                <em><?= htmlspecialchars($vr['purpose']) ?></em>
+                                            </div>
+                                        </td>
+                                        <td style="min-width: 140px;">
+                                            <div style="font-size: 0.9em; color: #14ffec;">
+                                                Out: <?= date('M d, H:i', strtotime($vr['date_needed'])) ?>
+                                            </div>
+                                            <?php if (!empty($vr['date_return'])): ?>
+                                                <div style="font-size: 0.9em; color: #ff9f43;">
+                                                    Ret: <?= date('M d, H:i', strtotime($vr['date_return'])) ?>
+                                                </div>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td title="<?= htmlspecialchars($vr['passenger_names'] ?? 'No names listed') ?>" style="cursor: help; text-align: center;">
+                                            <span style="font-weight: bold; font-size: 1.1em;">
+                                                <?= htmlspecialchars($vr['passengers_count'] ?? '1') ?>
+                                            </span> 👤
+                                        </td>
                                         <td>
                                             <span class="status-badge status-<?= htmlspecialchars($vr['status']) ?>">
                                                 <?= htmlspecialchars($vr['status']) ?>
                                             </span>
                                         </td>
-                                        <td><?= htmlspecialchars($vr['vehicle_name'] ?? 'N/A') ?></td>
-                                        <td><?= htmlspecialchars($vr['driver_name'] ?? 'N/A') ?></td>
+                                        <td>
+                                            <?php if ($vr['vehicle_name']): ?>
+                                                <div>🚗 <?= htmlspecialchars($vr['vehicle_name']) ?></div>
+                                                <div style="font-size: 0.85em; color: #aaa;">
+                                                    👮 <?= htmlspecialchars($vr['driver_name']) ?>
+                                                </div>
+                                            <?php else: ?>
+                                                <span style="color: #aaa;">--</span>
+                                            <?php endif; ?>
+                                        </td>
                                         <td>
                                             <?php if ($vr['status'] == 'Pending'): ?>
                                                 <button class="action-btn approve open-approve-vehicle-modal-btn" data-requestid="<?= $vr['id'] ?>">Approve</button>
@@ -1238,7 +1956,7 @@ $jsonTicketData = json_encode($ticketStatusData);
                                 <?php endforeach; ?>
                                 <?php if (empty($vehicle_reservations)): ?>
                                     <tr>
-                                        <td colspan="8" style="text-align: center;">No vehicle requests found.</td>
+                                        <td colspan="8" style="text-align: center; padding: 20px;">No vehicle requests found.</td>
                                     </tr>
                                 <?php endif; ?>
                             </tbody>
@@ -1976,7 +2694,30 @@ $jsonTicketData = json_encode($ticketStatusData);
             });
         }
     </script>
+    <script>
+        function openEditModal(data) {
+            // 1. Show the modal
+            document.getElementById('editPersonnelModal').style.display = 'block';
+            document.getElementById('modalOverlay').style.display = 'block';
 
+            // 2. Fill the inputs with the data passed from the button
+            document.getElementById('edit_id').value = data.id;
+            document.getElementById('edit_employee_id').value = data.employee_id;
+            document.getElementById('edit_name').value = data.name;
+            document.getElementById('edit_sector').value = data.sector;
+            document.getElementById('edit_specialty').value = data.specialty;
+            document.getElementById('edit_employment_status').value = data.employment_status;
+            document.getElementById('edit_contact_number').value = data.contact_number;
+            document.getElementById('edit_address').value = data.address;
+            document.getElementById('edit_availability').value = data.availability;
+        }
+
+        function closeEditModal() {
+            document.getElementById('editPersonnelModal').style.display = 'none';
+            document.getElementById('modalOverlay').style.display = 'none';
+        }
+    </script>
+    <?php include 'auxinbot_widget.php'; ?>
 </body>
 
 </html>

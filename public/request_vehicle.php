@@ -1,24 +1,28 @@
 <?php
 session_start();
+require_once(__DIR__ . '/../config/db.php'); 
 require_once(__DIR__ . '/../functions/auth.php');
 checkAuth();
 
-// Redirect admins to their own dashboard
+// Redirect admins
 if ($_SESSION['role'] === 'Admin') {
     header("Location: admin_dashboard.php");
     exit();
 }
+
 $user_id = $_SESSION['user_id'];
+
+// 1. Fetch User Info
 $stmt = $mysqli->prepare("SELECT username, profile_image_path FROM users WHERE id = ?");
 $stmt->bind_param("i", $user_id);
 $stmt->execute();
 $user = $stmt->get_result()->fetch_assoc();
 $stmt->close();
 
-// Set session variable for a default
-$_SESSION['profile_image_path'] = $user['profile_image_path'] ?? 'uploads/default_avatar.png';
+// 2. Fetch Drivers List
+$drivers_query = "SELECT username FROM users WHERE role = 'Driver'";
+$drivers_result = $mysqli->query($drivers_query);
 ?>
-
 
 <!DOCTYPE html>
 <html lang="en">
@@ -28,297 +32,100 @@ $_SESSION['profile_image_path'] = $user['profile_image_path'] ?? 'uploads/defaul
     <title>Request Vehicle | AUXIN</title>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap" rel="stylesheet">
     <style>
-    /* ---------- RESET & BODY ---------- */
-    * {
-        margin: 0;
-        padding: 0;
-        box-sizing: border-box;
-        font-family: 'Poppins', sans-serif;
-    }
-    html {
-        scroll-behavior: smooth;
-    }
-    body {
-        background: linear-gradient(135deg, #1a1f3c, #0d7377, #14ffec);
-        color: #fff;
-        min-height: 100vh;
-        display: flex;
-        flex-direction: column;
-        animation: gradientBG 10s ease infinite alternate;
-        background-size: 200% 200%;
-        padding: 0; /* --- REMOVED body padding --- */
-    }
-    @keyframes gradientBG {
-        0% { background-position: left top; }
-        100% { background-position: right bottom; }
-    }
+        /* [ ... YOUR EXISTING CSS HERE ... ] */
+        /* Paste your previous CSS here, I am adding the Alert CSS below */
 
-    /* ---------- HEADER ---------- */
-    header {
-        background: rgba(255, 255, 255, 0.1);
-        backdrop-filter: blur(12px);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.2);
-        padding: 15px 30px; /* --- ADJUSTED padding --- */
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
-        width: 100%; /* --- ADDED width --- */
-        position: sticky; /* --- ADDED sticky header --- */
-        top: 0;
-        z-index: 100;
-    }
-    header h1 {
-        color: #14ffec;
-        letter-spacing: 1px;
-        font-weight: 600;
-        font-size: 1.4rem; /* --- ADJUSTED size --- */
-    }
-    .user-info {
-        display: flex; /* Ensure items align */
-        align-items: center;
-    }
-    /* --- Styles for user info elements (copied from profile page for consistency) --- */
-    .header-profile-pic {
-        width: 35px; height: 35px; border-radius: 50%;
-        object-fit: cover; margin-right: 8px; vertical-align: middle;
-    }
-    .user-info-greeting {
-        display: inline-block; vertical-align: middle;
-        font-weight: 500; color: #e0f7fa;
-        margin-right: 15px; /* Add space before links */
-    }
-    .user-info a.nav-link { /* Use nav-link class from profile for consistency */
-        text-decoration: none; color: #14ffec; background: rgba(255, 255, 255, 0.1);
-        padding: 8px 15px; border-radius: 30px; margin-left: 10px;
-        font-weight: 500; transition: all 0.3s ease; border: 1px solid rgba(255, 255, 255, 0.2);
-        font-size: 0.9rem; /* --- ADJUSTED size --- */
-    }
-    .user-info a.nav-link:hover { background: rgba(255, 255, 255, 0.2); transform: scale(1.05); }
-    .user-info a.nav-link.logout {
-        background: #14ffec; color: #0a1f2f; font-weight: 600; border: none;
-    }
-    .user-info a.nav-link.logout:hover { background: #0d7377; color: #fff; }
+        /* ---------- RESET & BODY ---------- */
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Poppins', sans-serif; }
+        html { scroll-behavior: smooth; }
+        body {
+            background: linear-gradient(135deg, #1a1f3c, #0d7377, #14ffec);
+            color: #fff; min-height: 100vh; display: flex; flex-direction: column;
+            animation: gradientBG 10s ease infinite alternate; background-size: 200% 200%;
+        }
+        @keyframes gradientBG { 0% { background-position: left top; } 100% { background-position: right bottom; } }
 
-
-    /* ---------- MAIN & FORM STYLING ---------- */
-    main {
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        padding: 40px 20px; /* Main padding */
-        width: 100%; /* Ensure main takes full width */
-    }
-    .form-container {
-        width: 100%;
-        max-width: 600px;
-        background: rgba(255, 255, 255, 0.12);
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        border-radius: 20px;
-        padding: 30px 35px;
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
-        backdrop-filter: blur(10px);
-    }
-    .form-container h2 {
-        color: #14ffec;
-        text-align: center;
-        margin-bottom: 25px;
-        font-weight: 600;
-        font-size: 1.6rem; /* --- ADJUSTED size --- */
-        text-shadow: 0 0 10px rgba(20, 255, 236, 0.3);
-    }
-    .form-group {
-        margin-bottom: 20px;
-    }
-    .form-group label {
-        display: block;
-        font-weight: 500;
-        color: #e0f7fa;
-        margin-bottom: 8px;
-        font-size: 0.9rem; /* --- ADJUSTED size --- */
-    }
-    .form-group input,
-    .form-group textarea,
-    .form-group select {
-        width: 100%;
-        padding: 12px 15px;
-        border-radius: 10px;
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        background: rgba(255, 255, 255, 0.1);
-        color: #fff;
-        font-family: 'Poppins', sans-serif;
-        font-size: 0.95rem; /* --- ADJUSTED size --- */
-        transition: border-color 0.3s, box-shadow 0.3s; /* --- ADDED transition --- */
-    }
-     .form-group input:focus,
-     .form-group textarea:focus,
-     .form-group select:focus {
-         border-color: #14ffec; /* Highlight on focus */
-         box-shadow: 0 0 8px rgba(20, 255, 236, 0.3);
-         outline: none;
-     }
-
-    .form-group input::placeholder,
-    .form-group textarea::placeholder {
-        color: #aaa;
-    }
-    .form-group textarea {
-        min-height: 100px; /* --- ADJUSTED height --- */
-        resize: vertical;
-    }
-    .form-group input[type="datetime-local"]::-webkit-calendar-picker-indicator {
-        filter: invert(1);
-    }
-
-    .submit-btn {
-        display: inline-block;
-        width: 100%;
-        text-decoration: none;
-        background: #14ffec;
-        color: #0a192f;
-        padding: 12px 25px; /* --- ADJUSTED padding --- */
-        border-radius: 30px;
-        font-weight: 600;
-        transition: all 0.3s ease;
-        border: none;
-        cursor: pointer;
-        font-size: 1rem;
-        margin-top: 10px;
-    }
-    .submit-btn:hover {
-        background: #0d7377;
-        color: #fff;
-        transform: translateY(-3px);
-        box-shadow: 0 0 10px #14ffec;
-    }
-
-    .back-link {
-        display: block; /* --- CHANGED to block --- */
-        text-align: center; /* --- ADDED centering --- */
-        margin-top: 25px;
-        color: #14ffec;
-        text-decoration: none;
-        font-weight: 500;
-    }
-    .back-link:hover {
-        text-decoration: underline;
-    }
-
-    /* ---------- FOOTER ---------- */
-    footer {
-        text-align: center;
-        padding: 20px;
-        background: rgba(255, 255, 255, 0.1);
-        color: #b2dfdb;
-        font-size: 0.9rem;
-        letter-spacing: 0.5px;
-        backdrop-filter: blur(10px);
-        border-top: 1px solid rgba(255, 255, 255, 0.15);
-        margin-top: auto; /* Push footer down */
-    }
-    footer span {
-        color: #14ffec;
-    }
-
-    /* --- RESPONSIVE STYLES --- */
-    @media (max-width: 768px) {
+        /* HEADER */
         header {
-            padding: 10px 15px; /* Less padding */
-            flex-wrap: wrap; /* Allow wrapping if needed */
-            justify-content: center; /* Center items if they wrap */
+            background: rgba(255, 255, 255, 0.1); backdrop-filter: blur(12px);
+            padding: 15px 30px; display: flex; justify-content: space-between; align-items: center;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.2); position: sticky; top: 0; z-index: 100;
         }
-        header h1 {
-            font-size: 1.2rem; /* Smaller logo */
-            margin-bottom: 5px; /* Add space below logo if wrapped */
-            width: 100%; /* Take full width if wrapped */
-            text-align: center;
+        header h1 { color: #14ffec; font-size: 1.4rem; font-weight: 600; }
+        .user-info { display: flex; align-items: center; }
+        .user-info span { margin-right: 15px; font-weight: 500; }
+        .user-info a.logout {
+            text-decoration: none; background: #14ffec; color: #0a1f2f; padding: 8px 15px;
+            border-radius: 30px; font-weight: 600; font-size: 0.9rem; transition: 0.3s;
         }
-        .user-info {
-            justify-content: center; /* Center user info if wrapped */
-            width: 100%;
-        }
-        .user-info-greeting {
-            display: none; /* Hide greeting text */
-        }
-         .user-info a.nav-link {
-             padding: 6px 12px;
-             font-size: 0.85rem;
-             margin-left: 8px;
-         }
+        .user-info a.logout:hover { background: #0d7377; color: #fff; }
 
+        /* MAIN */
         main {
-            padding: 30px 15px; /* Less padding */
+            flex: 1; display: flex; flex-direction: column; align-items: center;
+            padding: 40px 20px; width: 100%;
         }
         .form-container {
-            padding: 20px 25px; /* Less padding */
+            width: 100%; max-width: 650px;
+            background: rgba(255, 255, 255, 0.12);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 20px; padding: 30px 35px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3); backdrop-filter: blur(10px);
         }
         .form-container h2 {
-            font-size: 1.4rem; /* Smaller heading */
+            color: #14ffec; text-align: center; margin-bottom: 25px;
+            font-size: 1.6rem; text-shadow: 0 0 10px rgba(20, 255, 236, 0.3);
         }
-        .form-group label {
-            font-size: 0.85rem;
-        }
-        .form-group input,
-        .form-group textarea,
-        .form-group select {
-            padding: 10px 12px;
+
+        /* --- NEW ALERT STYLES --- */
+        .alert-message {
+            background: rgba(220, 53, 69, 0.2);
+            border: 1px solid #dc3545;
+            color: #ff8fa3;
+            padding: 15px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            text-align: center;
             font-size: 0.9rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
         }
+        .alert-icon { font-size: 1.2rem; }
+
+        /* FORM ELEMENTS */
+        .form-group { margin-bottom: 20px; }
+        .form-group label { display: block; color: #e0f7fa; margin-bottom: 8px; font-size: 0.9rem; }
+        .form-group input, .form-group textarea, .form-group select {
+            width: 100%; padding: 12px 15px; border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.1);
+            color: #fff; font-size: 0.95rem; transition: 0.3s;
+        }
+        .form-group input:focus, .form-group textarea:focus, .form-group select:focus {
+            border-color: #14ffec; box-shadow: 0 0 8px rgba(20, 255, 236, 0.3); outline: none;
+        }
+        .form-group textarea { min-height: 80px; resize: vertical; }
+        .row-group { display: flex; gap: 15px; }
+        .row-group .form-group { flex: 1; }
         .submit-btn {
-            padding: 10px 20px;
-            font-size: 0.95rem;
+            width: 100%; background: #14ffec; color: #0a192f; padding: 12px 25px;
+            border-radius: 30px; font-weight: 600; border: none; cursor: pointer;
+            font-size: 1rem; margin-top: 10px; transition: 0.3s;
         }
-    }
-
-     @media (max-width: 480px) {
-         header {
-             padding: 10px;
-         }
-         header h1 {
-             font-size: 1.1rem;
-         }
-         .user-info {
-             gap: 8px; /* Reduce gap */
-         }
-         .user-info a.nav-link {
-             padding: 5px 10px;
-             font-size: 0.8rem;
-             margin-left: 5px;
-         }
-         .header-profile-pic {
-             width: 30px; height: 30px;
-         }
-
-         main {
-             padding: 20px 10px;
-         }
-         .form-container {
-             padding: 15px 20px;
-         }
-         .form-container h2 {
-             font-size: 1.3rem;
-             margin-bottom: 20px;
-         }
-         .form-group {
-             margin-bottom: 15px;
-         }
-         .back-link {
-             font-size: 0.9rem;
-         }
-         footer {
-             font-size: 0.8rem;
-         }
-     }
-
-</style>
+        .submit-btn:hover { background: #0d7377; color: #fff; transform: translateY(-3px); }
+        .back-link { display: block; text-align: center; margin-top: 25px; color: #14ffec; text-decoration: none; font-weight: 500; }
+        .back-link:hover { text-decoration: underline; }
+        footer { text-align: center; padding: 20px; background: rgba(255, 255, 255, 0.1); color: #b2dfdb; margin-top: auto; border-top: 1px solid rgba(255,255,255,0.15); }
+        @media (max-width: 768px) { .row-group { flex-direction: column; gap: 0; } }
+    </style>
 </head>
 <body>
     <header>
         <h1>AUXIN Equipment Portal</h1>
         <div class="user-info">
-            <span>👤 <?php echo htmlspecialchars($_SESSION['username']); ?> (<?php echo htmlspecialchars($_SESSION['role']); ?>)</span>
-            <a href="login.php">Logout</a>
+            <span>👤 <?php echo htmlspecialchars($_SESSION['username']); ?></span>
+            <a href="login.php" class="logout">Logout</a>
         </div>
     </header>
 
@@ -326,16 +133,55 @@ $_SESSION['profile_image_path'] = $user['profile_image_path'] ?? 'uploads/defaul
         <div class="form-container">
             <h2>Request Vehicle Transportation</h2>
             
+            <?php if (isset($_GET['error'])): ?>
+                <div class="alert-message">
+                    <span class="alert-icon">⚠️</span>
+                    <span><?php echo htmlspecialchars($_GET['error']); ?></span>
+                </div>
+            <?php endif; ?>
+            
             <form action="actions/submit_vehicle_request.php" method="POST">
                 
-                <div class="form-group">
-                    <label for="date_needed">Date and Time of Trip</label>
-                    <input type="datetime-local" id="date_needed" name="date_needed" required>
+                <div class="row-group">
+                    <div class="form-group">
+                        <label for="date_needed">Departure Date & Time</label>
+                        <input type="datetime-local" id="date_needed" name="date_needed" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="date_return">Return Date & Time</label>
+                        <input type="datetime-local" id="date_return" name="date_return" required>
+                    </div>
                 </div>
 
                 <div class="form-group">
                     <label for="destination">Destination</label>
                     <input type="text" id="destination" name="destination" placeholder="e.g., CHED Regional Office, Batangas" required>
+                </div>
+
+                <div class="row-group">
+                    <div class="form-group">
+                        <label for="passengers_count">No. of Passengers</label>
+                        <input type="number" id="passengers_count" name="passengers_count" min="1" value="1" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="preferred_driver">Preferred Driver (Optional)</label>
+                        <select name="preferred_driver" id="preferred_driver">
+                            <option value="">-- Any Available --</option>
+                            <?php 
+                            $drivers_result->data_seek(0);
+                            while($d = $drivers_result->fetch_assoc()) {
+                                // Keep the selection if page reloads due to error
+                                $selected = (isset($_GET['driver']) && $_GET['driver'] == $d['username']) ? 'selected' : '';
+                                echo "<option value='".htmlspecialchars($d['username'])."' $selected>".htmlspecialchars($d['username'])."</option>";
+                            }
+                            ?>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="passenger_names">Who will ride?</label>
+                    <textarea id="passenger_names" name="passenger_names" placeholder="List names of all passengers..." required></textarea>
                 </div>
 
                 <div class="form-group">
@@ -350,7 +196,7 @@ $_SESSION['profile_image_path'] = $user['profile_image_path'] ?? 'uploads/defaul
     </main>
 
     <footer>
-        © <span><?php echo date('Y'); ?></span> AUXIN Equipment Management System | All Rights Reserved
+        © <span><?php echo date('Y'); ?></span> AUXIN Equipment Management System
     </footer>
 </body>
 </html>
